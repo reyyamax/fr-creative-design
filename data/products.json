@@ -1,0 +1,152 @@
+[
+  {
+    "id": "p1",
+    "name": "Rose Bouquet",
+    "category": "bouquet",
+    "price": 1500,
+    "image": "/images/rose-bouquet.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Fresh & artificial roses wrapped beautifully with ribbon. Red, pink, white colours."
+  },
+  {
+    "id": "p2",
+    "name": "Money Bouquet",
+    "category": "bouquet",
+    "price": 2000,
+    "image": "/images/hero.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Creative money bouquet — perfect for birthdays & celebrations."
+  },
+  {
+    "id": "p3",
+    "name": "Mini Bouquet",
+    "category": "bouquet",
+    "price": 800,
+    "image": "/images/rose-bouquet.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Small & cute mini bouquet, budget friendly gift."
+  },
+  {
+    "id": "p4",
+    "name": "Photo Frame",
+    "category": "frames",
+    "price": 1200,
+    "image": "/images/photo-frame.jpg",
+    "best": true,
+    "active": true,
+    "desc": "Beautiful photo frame with your favourite photo printed."
+  },
+  {
+    "id": "p5",
+    "name": "LED Photo Frame",
+    "category": "frames",
+    "price": 2500,
+    "image": "/images/photo-frame.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Glowing LED frame — looks magical at night."
+  },
+  {
+    "id": "p6",
+    "name": "Magic Mug Print",
+    "category": "mug",
+    "price": 1000,
+    "image": "/images/mug.jpg",
+    "best": true,
+    "active": true,
+    "desc": "Photo appears when hot water is poured! Super fun gift."
+  },
+  {
+    "id": "p7",
+    "name": "Custom Photo Mug",
+    "category": "mug",
+    "price": 900,
+    "image": "/images/mug.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Your photo + name printed on a quality mug."
+  },
+  {
+    "id": "p8",
+    "name": "Photo Bouquet",
+    "category": "photo",
+    "price": 1800,
+    "image": "/images/photo-bouquet.jpg",
+    "best": true,
+    "active": true,
+    "desc": "Bouquet made with your photos — unforgettable gift."
+  },
+  {
+    "id": "p9",
+    "name": "Photo Explosion Box",
+    "category": "photo",
+    "price": 2200,
+    "image": "/images/photo-bouquet.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Opens up into photos & messages. Wow factor guaranteed!"
+  },
+  {
+    "id": "p10",
+    "name": "Custom Gift Hamper",
+    "category": "hamper",
+    "price": 3000,
+    "image": "/images/hamper.jpg",
+    "best": true,
+    "active": true,
+    "desc": "Chocolates, snacks, flowers & more — packed your way."
+  },
+  {
+    "id": "p11",
+    "name": "Birthday Hamper",
+    "category": "hamper",
+    "price": 3500,
+    "image": "/images/birthday.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Birthday special hamper with cake topper & balloons."
+  },
+  {
+    "id": "p12",
+    "name": "Magazine Book",
+    "category": "magazine",
+    "price": 1500,
+    "image": "/images/magazine.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Your story as a magazine — photos, memories & messages."
+  },
+  {
+    "id": "p13",
+    "name": "Chocolate Bouquet",
+    "category": "chocolate",
+    "price": 2000,
+    "image": "/images/chocolate-bouquet.jpg",
+    "best": true,
+    "active": true,
+    "desc": "Chocolates arranged as a beautiful bouquet."
+  },
+  {
+    "id": "p14",
+    "name": "Accessory Bouquet",
+    "category": "accessory",
+    "price": 2500,
+    "image": "/images/hero.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Jewellery & accessories arranged in a bouquet style."
+  },
+  {
+    "id": "p15",
+    "name": "Perfume Gift Set",
+    "category": "accessory",
+    "price": 2800,
+    "image": "/images/hamper.jpg",
+    "best": false,
+    "active": true,
+    "desc": "Perfume + accessories in a cute gift box."
+  }
+]

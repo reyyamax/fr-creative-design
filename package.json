@@ -1,0 +1,28 @@
+{
+  "name": "fr-creative-design-app",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "FR Creative Design — customer shop with WebGL hero + product management admin panel",
+  "scripts": {
+    "dev": "concurrently -n api,web -c magenta,gold \"npm run server\" \"vite --host 0.0.0.0 --port 5173\"",
+    "server": "node server.js",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "express": "^4.19.2",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.160.0"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.3.1",
+    "autoprefixer": "^10.4.20",
+    "concurrently": "^9.0.1",
+    "postcss": "^8.4.47",
+    "tailwindcss": "^3.4.17",
+    "vite": "^5.4.8"
+  }
+}
