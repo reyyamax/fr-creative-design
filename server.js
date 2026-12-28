@@ -409,14 +409,20 @@ function seedOwner() {
   const email = (
     process.env.ADMIN_EMAIL || "frcreativedesign34@gmail.com"
   ).toLowerCase();
-  const password = process.env.ADMIN_PASSWORD || "frcreative123";
+  const fromEnv = Boolean(process.env.ADMIN_PASSWORD);
+  const password =
+    process.env.ADMIN_PASSWORD || crypto.randomBytes(12).toString("base64url");
   db.prepare("INSERT INTO admins (email, password_hash) VALUES (?, ?)").run(
     email,
     hashPassword(password),
   );
-  console.log(
-    `Owner account ready: ${email} (default password — change it after first sign-in!)`,
-  );
+  if (fromEnv) {
+    console.log(`Owner account ready: ${email}`);
+  } else {
+    console.log(
+      `Owner account created: ${email} | Temporary password: ${password} (please change it after first sign-in!)`,
+    );
+  }
 }
 function requireAuth(req, res, next) {
   const token = (req.headers.authorization || "").replace(/^Bearer\s+/i, "");
@@ -678,7 +684,7 @@ function cleanProduct(body, existing = {}) {
 
 // api routes
 const app = express();
-app.use(express.json({ limit: "15mb" }));
+app.use(express.json({ limit: "5mb" }));
 app.use("/uploads", express.static(UPLOAD_DIR));
 
 app.get("/api/health", (req, res) => {
@@ -858,12 +864,9 @@ app.delete("/api/categories/:id", requireAuth, (req, res) => {
     .prepare("SELECT COUNT(*) AS c FROM products WHERE category = ?")
     .get(req.params.id);
   if (c > 0)
-    return res
-      .status(400)
-      .json({
-        error:
-          "This category has products. Move or delete those products first.",
-      });
+    return res.status(400).json({
+      error: "This category has products. Move or delete those products first.",
+    });
   db.prepare("DELETE FROM categories WHERE id = ?").run(req.params.id);
   res.json(readCategories());
 });
@@ -931,9 +934,11 @@ app.post("/api/products", requireAuth, (req, res) => {
 });
 
 app.put("/api/products/:id", requireAuth, (req, res) => {
-  const existing = readDB().find((x) => x.id === req.params.id);
-  if (!existing) return res.status(404).json({ error: "Product not found" });
-  const merged = cleanProduct(req.body, existing);
+  const row = db
+    .prepare("SELECT * FROM products WHERE id = ?")
+    .get(req.params.id);
+  if (!row) return res.status(404).json({ error: "Product not found" });
+  const merged = cleanProduct(req.body, rowToProduct(row));
   db.prepare(
     `
     UPDATE products
@@ -960,17 +965,19 @@ app.post("/api/reset", requireAuth, (req, res) => {
 });
 
 // uploaded photo goes to uploads/, returns its url
+const MAX_UPLOAD_BYTES = 3 * 1024 * 1024; // 3MB
 app.post("/api/upload", requireAuth, (req, res) => {
   const { dataUrl } = req.body || {};
   const m = /^data:image\/(png|jpe?g|webp);base64,(.+)$/s.exec(dataUrl || "");
   if (!m) return res.status(400).json({ error: "Invalid image data" });
+  const buf = Buffer.from(m[2], "base64");
+  if (buf.length > MAX_UPLOAD_BYTES) {
+    return res.status(413).json({ error: "Image must be 3MB or smaller" });
+  }
   const ext = m[1] === "jpeg" ? "jpg" : m[1];
   const filename = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
   fs.mkdirSync(UPLOAD_DIR, { recursive: true });
-  fs.writeFileSync(
-    path.join(UPLOAD_DIR, filename),
-    Buffer.from(m[2], "base64"),
-  );
+  fs.writeFileSync(path.join(UPLOAD_DIR, filename), buf);
   res.json({ url: `/uploads/${filename}` });
 });
 
