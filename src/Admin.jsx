@@ -1,12 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
-import {
-  CATEGORIES,
-  SEED_PRODUCTS,
-  categoryById,
-  formatPrice,
-} from "./seed.js";
-
-// login goes through server auth (/api/auth/login), password is hashed there
+import { CATEGORIES, SEED_PRODUCTS, formatPrice } from "./seed.js";
+import { supabase } from "./supabase.js";
 
 const BLANK = {
   name: "",
@@ -27,49 +21,46 @@ const BLANK_REVIEW = {
   active: true,
 };
 
-async function api(path, options = {}) {
-  const token = localStorage.getItem("fr_admin_token");
-  const res = await fetch(path, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    },
-    ...options,
+function makeId(prefix = "id") {
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+// Fallback: compress image to Base64 data URL if Supabase Storage upload fails
+function compressImageToDataUrl(file, maxWidth = 900, quality = 0.82) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("File read failed"));
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onerror = () => reject(new Error("Invalid image file"));
+      img.onload = () => {
+        const canvas = document.createElement("canvas");
+        let { width, height } = img;
+        if (width > maxWidth) {
+          height = Math.round((height * maxWidth) / width);
+          width = maxWidth;
+        }
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext("2d");
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL("image/jpeg", quality));
+      };
+      img.src = e.target.result;
+    };
+    reader.readAsDataURL(file);
   });
-  if (res.status === 401) {
-    localStorage.removeItem("fr_admin_token");
-    throw new Error("Session expired. Please sign in again.");
-  }
-  if (!res.ok) {
-    const data = await res.json().catch(() => ({}));
-    throw new Error(data.error || "Request failed: " + res.status);
-  }
-  return res.json();
 }
 
 export default function Admin() {
-  const [authed, setAuthed] = useState(
-    () => !!localStorage.getItem("fr_admin_token"),
-  );
+  const [session, setSession] = useState(null);
+  const [authReady, setAuthReady] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [showPw, setShowPw] = useState(false);
   const [loginError, setLoginError] = useState("");
   const [loginBusy, setLoginBusy] = useState(false);
-  const [adminEmail, setAdminEmail] = useState("");
-  const [pwForm, setPwForm] = useState({ current: "", next: "" });
-  const [mode, setMode] = useState("login");
-  const [resetForm, setResetForm] = useState({
-    email: "",
-    code: "",
-    next: "",
-    confirm: "",
-  });
-  const [resetError, setResetError] = useState("");
-  const [resetBusy, setResetBusy] = useState(false);
-  const [resetDone, setResetDone] = useState("");
-  const [recoveryCode, setRecoveryCode] = useState("");
-  const [recoveryBusy, setRecoveryBusy] = useState(false);
+  const [pwForm, setPwForm] = useState({ next: "", confirm: "" });
 
   const [products, setProducts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -79,6 +70,7 @@ export default function Admin() {
   const [editing, setEditing] = useState(BLANK);
   const [saving, setSaving] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
   const [toast, setToast] = useState("");
   const [tab, setTab] = useState("products");
   const [categories, setCategories] = useState(CATEGORIES);
@@ -96,41 +88,74 @@ export default function Admin() {
   const [savingReview, setSavingReview] = useState(false);
   const [reviewUploading, setReviewUploading] = useState(false);
 
+  const authed = !!session;
+  const adminEmail = session?.user?.email || "";
+
   const showToast = (msg) => {
     setToast(msg);
     setTimeout(() => setToast(""), 3200);
   };
 
+  // check & listen to Supabase auth session
+  useEffect(() => {
+    supabase.auth.getSession().then(({ data }) => {
+      setSession(data.session);
+      setAuthReady(true);
+    });
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, s) => {
+      setSession(s);
+    });
+    return () => listener.subscription.unsubscribe();
+  }, []);
+
   async function load() {
     setLoading(true);
     try {
-      const data = await api("/api/products");
+      const { data, error } = await supabase
+        .from("products")
+        .select("*")
+        .order("sort_order", { ascending: true });
+      if (error) throw error;
       setProducts(Array.isArray(data) ? data : []);
-    } catch (err) {
-      if (String(err.message || "").includes("Session expired")) {
-        setAuthed(false);
-        return;
-      }
-      setProducts((prev) => (prev.length ? prev : SEED_PRODUCTS)); // keep current list if a reload fails
-      showToast("⚠️ Server එක load වුණේ නැහැ — sample data පෙන්නනවා");
+    } catch {
+      setProducts((prev) => (prev.length ? prev : SEED_PRODUCTS));
+      showToast("⚠️ Supabase load වුණේ නැහැ — sample data පෙන්නනවා");
     } finally {
       setLoading(false);
     }
   }
+
   async function loadCategories() {
     try {
-      const data = await api("/api/categories");
-      if (Array.isArray(data) && data.length) setCategories(data);
+      const { data, error } = await supabase
+        .from("categories")
+        .select("*")
+        .order("sort_order", { ascending: true });
+      if (error) throw error;
+      if (Array.isArray(data) && data.length) {
+        setCategories(
+          data.map((c) => ({
+            ...c,
+            onwardsPrice: c.onwards_price ?? null,
+          })),
+        );
+      }
     } catch {}
   }
+
   async function loadReviews() {
     try {
-      const data = await api("/api/admin/reviews");
+      const { data, error } = await supabase
+        .from("reviews")
+        .select("*")
+        .order("sort_order", { ascending: true });
+      if (error) throw error;
       setReviews(Array.isArray(data) ? data : []);
     } catch {
       setReviews([]);
     }
   }
+
   const catByIdLocal = (id) =>
     categories.find((c) => c.id === id) ||
     CATEGORIES.find((c) => c.id === id) ||
@@ -142,11 +167,6 @@ export default function Admin() {
     load();
     loadCategories();
     loadReviews();
-    api("/api/auth/me")
-      .then((d) => {
-        if (d && d.email) setAdminEmail(d.email);
-      })
-      .catch(() => {});
   }, [authed]);
 
   async function login(e) {
@@ -154,110 +174,43 @@ export default function Admin() {
     setLoginBusy(true);
     setLoginError("");
     try {
-      const res = await fetch("/api/auth/login", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ email: email.trim(), password }),
+      const { error } = await supabase.auth.signInWithPassword({
+        email: email.trim(),
+        password,
       });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Sign in failed");
-      localStorage.setItem("fr_admin_token", data.token);
-      setAdminEmail(data.email || email.trim());
+      if (error) throw error;
       setPassword("");
-      setAuthed(true);
     } catch (err) {
       setLoginError(err.message || "Sign in failed");
     } finally {
       setLoginBusy(false);
     }
   }
+
   async function logout() {
-    try {
-      await api("/api/auth/logout", { method: "POST" });
-    } catch {}
-    localStorage.removeItem("fr_admin_token");
-    setAuthed(false);
-    setAdminEmail("");
+    await supabase.auth.signOut();
+    setSession(null);
   }
+
   async function changePassword(e) {
     e.preventDefault();
     if (pwForm.next.length < 6) {
       showToast("⚠️ New password එක අවම අකුරු 6ක්වත් ඕනේ");
       return;
     }
+    if (pwForm.next !== pwForm.confirm) {
+      showToast("⚠️ Password දෙක match වෙන්නේ නැහැ");
+      return;
+    }
     try {
-      await api("/api/auth/change-password", {
-        method: "POST",
-        body: JSON.stringify({
-          currentPassword: pwForm.current,
-          newPassword: pwForm.next,
-        }),
+      const { error } = await supabase.auth.updateUser({
+        password: pwForm.next,
       });
-      setPwForm({ current: "", next: "" });
+      if (error) throw error;
+      setPwForm({ next: "", confirm: "" });
       showToast("✅ Password changed!");
-    } catch {
-      showToast(
-        "❌ Password change වුණේ නැහැ — current password එක check කරන්න",
-      );
-    }
-  }
-
-  async function resetPassword(e) {
-    e.preventDefault();
-    setResetError("");
-    if (resetForm.next.length < 6) {
-      setResetError("New password eka අවම අකුරු 6ක්වත් ඕනේ");
-      return;
-    }
-    if (resetForm.next !== resetForm.confirm) {
-      setResetError("Password දෙක match වෙන්නේ නැහැ");
-      return;
-    }
-    setResetBusy(true);
-    try {
-      const res = await fetch("/api/auth/reset-password", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          email: resetForm.email.trim(),
-          recoveryCode: resetForm.code,
-          newPassword: resetForm.next,
-        }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Reset failed");
-      localStorage.removeItem("fr_admin_token");
-      setResetForm({ email: resetForm.email, code: "", next: "", confirm: "" });
-      setMode("login");
-      setResetDone(
-        "✅ Password reset done! අලුත් password එකෙන් sign in වෙන්න.",
-      );
     } catch (err) {
-      setResetError(err.message || "Reset failed");
-    } finally {
-      setResetBusy(false);
-    }
-  }
-
-  async function generateRecoveryCode() {
-    setRecoveryBusy(true);
-    try {
-      const data = await api("/api/auth/recovery-code", { method: "POST" });
-      setRecoveryCode(data.recoveryCode || "");
-      showToast("🛟 Recovery code eka හැදුවා — save කරගන්න!");
-    } catch {
-      showToast("❌ Recovery code eka හැදුවේ නැහැ");
-    } finally {
-      setRecoveryBusy(false);
-    }
-  }
-
-  async function copyRecoveryCode() {
-    try {
-      await navigator.clipboard.writeText(recoveryCode);
-      showToast("📋 Recovery code copy una!");
-    } catch {
-      showToast("⚠️ Code eka select කරලා copy කරන්න");
+      showToast("❌ " + (err.message || "Password change වුණේ නැහැ"));
     }
   }
 
@@ -285,7 +238,7 @@ export default function Admin() {
     [products],
   );
 
-  // resize big photos before upload; small files go as-is (quality stays)
+  // upload resized photo directly to Supabase Storage "uploads" bucket (with Base64 fallback)
   function loadPhoto(file) {
     return new Promise((resolve, reject) => {
       const url = URL.createObjectURL(file);
@@ -299,15 +252,8 @@ export default function Admin() {
     });
   }
 
-  async function fileToPhoto(file, maxSide = 1600, quality = 0.85) {
-    if (file.size <= 700 * 1024) {
-      return new Promise((resolve, reject) => {
-        const r = new FileReader();
-        r.onload = () => resolve(r.result);
-        r.onerror = reject;
-        r.readAsDataURL(file);
-      });
-    }
+  async function compressToBlob(file, maxSide = 1600, quality = 0.85) {
+    if (file.size <= 700 * 1024) return file;
     const { img, url } = await loadPhoto(file);
     try {
       const scale = Math.min(
@@ -320,28 +266,53 @@ export default function Admin() {
       canvas.width = w;
       canvas.height = h;
       canvas.getContext("2d").drawImage(img, 0, 0, w, h);
-      return canvas.toDataURL("image/jpeg", quality);
+      return await new Promise((resolve) =>
+        canvas.toBlob((blob) => resolve(blob || file), "image/jpeg", quality),
+      );
     } finally {
       URL.revokeObjectURL(url);
     }
   }
 
+  async function uploadToStorage(file, maxSide = 1600, quality = 0.85) {
+    try {
+      const blob = await compressToBlob(file, maxSide, quality);
+      const ext = file.type === "image/png" ? "png" : "jpg";
+      const fileName = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}.${ext}`;
+      const { error } = await supabase.storage
+        .from("uploads")
+        .upload(fileName, blob, {
+          contentType: blob.type || "image/jpeg",
+          upsert: false,
+        });
+      if (!error) {
+        const { data } = supabase.storage
+          .from("uploads")
+          .getPublicUrl(fileName);
+        if (data?.publicUrl) return data.publicUrl;
+      }
+    } catch {
+      // Storage bucket නැත්නම් හෝ permission issue නම් පහළ Base64 fallback එක වැඩ කරනවා
+    }
+
+    return await compressImageToDataUrl(file, Math.min(maxSide, 900), 0.82);
+  }
+
   async function onImageFile(e) {
     const file = e.target.files?.[0];
     if (!file) return;
+    setUploadError("");
     setUploading(true);
     try {
-      const dataUrl = await fileToPhoto(file, 1600, 0.85);
-      const { url } = await api("/api/upload", {
-        method: "POST",
-        body: JSON.stringify({ dataUrl }),
-      });
+      const url = await uploadToStorage(file, 1600, 0.85);
       setEditing((f) => ({ ...f, image: url }));
       showToast("📸 Photo upload වුණා!");
     } catch {
+      setUploadError("Photo upload failed. Please try another image.");
       showToast("❌ Photo upload failed");
     } finally {
       setUploading(false);
+      e.target.value = "";
     }
   }
 
@@ -354,25 +325,26 @@ export default function Admin() {
     setSaving(true);
     try {
       const payload = {
-        ...editing,
+        id: editing.id || makeId("p"),
         name: editing.name.trim(),
+        category: editing.category || "bouquet",
         price: Number(editing.price),
+        desc: editing.desc || "",
+        image: editing.image || "/images/hero.jpg",
+        best: !!editing.best,
+        active: editing.active !== false,
+        sort_order: editing.id ? (editing.sort_order ?? 0) : products.length,
       };
-      if (editing.id)
-        await api(`/api/products/${editing.id}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
-      else
-        await api("/api/products", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+      const { error } = await supabase
+        .from("products")
+        .upsert(payload, { onConflict: "id" });
+      if (error) throw error;
       await load();
       setShowForm(false);
+      setUploadError("");
       showToast("✅ Product saved!");
-    } catch {
-      showToast("❌ Save වුණේ නැහැ — server එක check කරන්න");
+    } catch (err) {
+      showToast("❌ " + (err.message || "Save වුණේ නැහැ"));
     } finally {
       setSaving(false);
     }
@@ -381,9 +353,9 @@ export default function Admin() {
   async function remove(p) {
     if (!window.confirm(`"${p.name}" delete කරන්නද?`)) return;
     try {
-      await api(`/api/products/${p.id}`, { method: "DELETE" });
+      const { error } = await supabase.from("products").delete().eq("id", p.id);
+      if (error) throw error;
       setProducts((list) => list.filter((x) => x.id !== p.id));
-      await load();
       showToast("🗑️ Deleted");
     } catch {
       showToast("❌ Delete වුණේ නැහැ");
@@ -392,29 +364,17 @@ export default function Admin() {
 
   async function quickToggle(p, key) {
     try {
-      const updated = await api(`/api/products/${p.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ ...p, [key]: !p[key] }),
-      });
-      setProducts((list) => list.map((x) => (x.id === p.id ? updated : x)));
+      const nextVal = key === "active" ? p.active === false : !p[key];
+      const { data, error } = await supabase
+        .from("products")
+        .update({ [key]: nextVal })
+        .eq("id", p.id)
+        .select()
+        .single();
+      if (error) throw error;
+      setProducts((list) => list.map((x) => (x.id === p.id ? data : x)));
     } catch {
       showToast("❌ Update වුණේ නැහැ");
-    }
-  }
-
-  async function resetData() {
-    if (
-      !window.confirm(
-        "සියලුම products මුලින් තිබ්බ sample data වලට reset කරන්නද?",
-      )
-    )
-      return;
-    try {
-      const data = await api("/api/reset", { method: "POST" });
-      setProducts(data);
-      showToast("↺ Data reset වුණා");
-    } catch {
-      showToast("❌ Reset වුණේ නැහැ");
     }
   }
 
@@ -427,20 +387,21 @@ export default function Admin() {
     setSavingReview(true);
     try {
       const payload = {
-        ...reviewForm,
+        id: reviewForm.id || makeId("r"),
         name: reviewForm.name.trim(),
+        product: reviewForm.product || "",
         rating: Number(reviewForm.rating) || 5,
+        text: reviewForm.text || "",
+        image: reviewForm.image || "",
+        active: reviewForm.active !== false,
+        sort_order: reviewForm.id
+          ? (reviewForm.sort_order ?? 0)
+          : reviews.length,
       };
-      if (reviewForm.id)
-        await api(`/api/reviews/${reviewForm.id}`, {
-          method: "PUT",
-          body: JSON.stringify(payload),
-        });
-      else
-        await api("/api/reviews", {
-          method: "POST",
-          body: JSON.stringify(payload),
-        });
+      const { error } = await supabase
+        .from("reviews")
+        .upsert(payload, { onConflict: "id" });
+      if (error) throw error;
       setReviewForm(BLANK_REVIEW);
       await loadReviews();
       showToast("✅ Review saved!");
@@ -454,7 +415,8 @@ export default function Admin() {
   async function removeReview(r) {
     if (!window.confirm(`"${r.name}" ගේ review එක delete කරන්නද?`)) return;
     try {
-      await api(`/api/reviews/${r.id}`, { method: "DELETE" });
+      const { error } = await supabase.from("reviews").delete().eq("id", r.id);
+      if (error) throw error;
       await loadReviews();
       showToast("🗑️ Review deleted");
     } catch {
@@ -464,11 +426,14 @@ export default function Admin() {
 
   async function toggleReview(r) {
     try {
-      const updated = await api(`/api/reviews/${r.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ ...r, active: r.active === false }),
-      });
-      setReviews((list) => list.map((x) => (x.id === r.id ? updated : x)));
+      const { data, error } = await supabase
+        .from("reviews")
+        .update({ active: r.active === false })
+        .eq("id", r.id)
+        .select()
+        .single();
+      if (error) throw error;
+      setReviews((list) => list.map((x) => (x.id === r.id ? data : x)));
     } catch {
       showToast("❌ Update වුණේ නැහැ");
     }
@@ -479,17 +444,14 @@ export default function Admin() {
     if (!file) return;
     setReviewUploading(true);
     try {
-      const dataUrl = await fileToPhoto(file, 2000, 0.88);
-      const { url } = await api("/api/upload", {
-        method: "POST",
-        body: JSON.stringify({ dataUrl }),
-      });
+      const url = await uploadToStorage(file, 2000, 0.88);
       setReviewForm((f) => ({ ...f, image: url }));
       showToast("📸 Screenshot upload වුණා!");
     } catch {
       showToast("❌ Upload failed");
     } finally {
       setReviewUploading(false);
+      e.target.value = "";
     }
   }
 
@@ -500,20 +462,26 @@ export default function Admin() {
       return;
     }
     try {
-      const onwardsPrice =
+      const onwards_price =
         String(catForm.onwards || "").trim() === ""
           ? null
           : parseInt(catForm.onwards, 10) || null;
-      const data = await api("/api/categories", {
-        method: "POST",
-        body: JSON.stringify({
-          name: catForm.name.trim(),
-          ico: catForm.ico.trim() || "🎁",
-          image: catForm.image || "",
-          onwardsPrice,
-        }),
+      const slug =
+        catForm.name
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, "-")
+          .replace(/^-|-$/g, "") || makeId("cat");
+      const { error } = await supabase.from("categories").insert({
+        id: slug,
+        name: catForm.name.trim(),
+        ico: catForm.ico.trim() || "🎁",
+        image: catForm.image || "",
+        onwards_price,
+        sort_order: categories.length,
       });
-      if (Array.isArray(data)) setCategories(data);
+      if (error) throw error;
+      await loadCategories();
       setCatForm({ name: "", ico: "🎁", image: "", onwards: "" });
       showToast("✅ Category add වුණා!");
     } catch (err) {
@@ -522,10 +490,21 @@ export default function Admin() {
   }
 
   async function removeCategory(c) {
+    const usedCount = products.filter((p) => p.category === c.id).length;
+    if (usedCount > 0) {
+      showToast(
+        `⚠️ මේ category එකේ products ${usedCount}ක් තියෙනවා — delete කරන්න බැහැ`,
+      );
+      return;
+    }
     if (!window.confirm(`"${c.name}" category එක delete කරන්නද?`)) return;
     try {
-      const data = await api(`/api/categories/${c.id}`, { method: "DELETE" });
-      if (Array.isArray(data)) setCategories(data);
+      const { error } = await supabase
+        .from("categories")
+        .delete()
+        .eq("id", c.id);
+      if (error) throw error;
+      await loadCategories();
       showToast("🗑️ Category deleted");
     } catch (err) {
       showToast("❌ " + (err.message || "Delete වුණේ නැහැ"));
@@ -536,18 +515,19 @@ export default function Admin() {
     const ico = (icoDrafts[c.id] ?? c.ico ?? "🎁").trim().slice(0, 8) || "🎁";
     const image = catImgDrafts[c.id] ?? c.image ?? "";
     const owRaw = catOnwardsDrafts[c.id];
-    const onwardsPrice =
+    const onwards_price =
       owRaw === undefined
         ? (c.onwardsPrice ?? null)
         : String(owRaw).trim() === ""
           ? null
           : parseInt(owRaw, 10) || null;
     try {
-      const data = await api(`/api/categories/${c.id}`, {
-        method: "PUT",
-        body: JSON.stringify({ ico, image, onwardsPrice }),
-      });
-      if (Array.isArray(data)) setCategories(data);
+      const { error } = await supabase
+        .from("categories")
+        .update({ ico, image, onwards_price })
+        .eq("id", c.id);
+      if (error) throw error;
+      await loadCategories();
       setIcoDrafts((d) => {
         const n = { ...d };
         delete n[c.id];
@@ -569,24 +549,17 @@ export default function Admin() {
     }
   }
 
-  async function uploadCatDataUrl(file) {
-    const dataUrl = await fileToPhoto(file, 1600, 0.85);
-    const { url } = await api("/api/upload", {
-      method: "POST",
-      body: JSON.stringify({ dataUrl }),
-    });
-    return url;
-  }
-
   async function onCatImageFile(e) {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const url = await uploadCatDataUrl(file);
+      const url = await uploadToStorage(file, 1600, 0.85);
       setCatForm((f) => ({ ...f, image: url }));
       showToast("📸 Category photo upload වුණා!");
     } catch {
       showToast("❌ Photo upload failed");
+    } finally {
+      e.target.value = "";
     }
   }
 
@@ -594,119 +567,26 @@ export default function Admin() {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
-      const url = await uploadCatDataUrl(file);
+      const url = await uploadToStorage(file, 1600, 0.85);
       setCatImgDrafts((d) => ({ ...d, [c.id]: url }));
       showToast("📸 Photo එක තේරුණා — 💾 save කරන්න");
     } catch {
       showToast("❌ Photo upload failed");
+    } finally {
+      e.target.value = "";
     }
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#fff9fb] text-muted font-medium">
+        Loading... 🌸
+      </div>
+    );
   }
 
   // sign in screen
   if (!authed) {
-    if (mode === "reset") {
-      return (
-        <div className="min-h-screen bg-[linear-gradient(135deg,#fff0f3,#ffe0e9_45%,#fff8e7)] flex items-center justify-center px-4 py-10">
-          <div className="bg-white rounded-[2rem] shadow-[0_25px_60px_rgba(233,30,99,.18)] border border-brand/10 max-w-sm w-full p-8 text-center animate-pop">
-            <img
-              src="/images/brand-logo.jpg"
-              alt="FR Creative Design logo"
-              className="w-24 h-24 rounded-full object-cover border-4 border-white ring-4 ring-brand/15 mx-auto mb-4 shadow-[0_16px_35px_rgba(233,30,99,.25)]"
-            />
-            <h1 className="font-serif text-2xl text-ink mb-1">
-              Reset Password 🔑
-            </h1>
-            <p className="text-muted text-sm mb-5">
-              Recovery code එක use කරලා අලුත් password එකක් දාන්න
-            </p>
-            <form onSubmit={resetPassword} className="text-left">
-              <label className="lbl" htmlFor="rEmail">
-                Email
-              </label>
-              <input
-                id="rEmail"
-                type="email"
-                className="field"
-                placeholder="you@example.com"
-                value={resetForm.email}
-                onChange={(e) => {
-                  setResetForm({ ...resetForm, email: e.target.value });
-                  setResetError("");
-                }}
-                autoComplete="username"
-                autoFocus
-              />
-              <label className="lbl" htmlFor="rCode">
-                Recovery Code
-              </label>
-              <input
-                id="rCode"
-                type="text"
-                className="field tracking-[.2em] uppercase font-bold text-center"
-                placeholder="XXXX-XXXX-XXXX"
-                value={resetForm.code}
-                onChange={(e) => {
-                  setResetForm({ ...resetForm, code: e.target.value });
-                  setResetError("");
-                }}
-                autoComplete="off"
-              />
-              <label className="lbl" htmlFor="rNew">
-                New Password
-              </label>
-              <input
-                id="rNew"
-                type="password"
-                className="field"
-                placeholder="••••••••"
-                value={resetForm.next}
-                onChange={(e) => {
-                  setResetForm({ ...resetForm, next: e.target.value });
-                  setResetError("");
-                }}
-                autoComplete="new-password"
-              />
-              <label className="lbl" htmlFor="rConfirm">
-                Confirm New Password
-              </label>
-              <input
-                id="rConfirm"
-                type="password"
-                className="field"
-                placeholder="••••••••"
-                value={resetForm.confirm}
-                onChange={(e) => {
-                  setResetForm({ ...resetForm, confirm: e.target.value });
-                  setResetError("");
-                }}
-                autoComplete="new-password"
-              />
-              {resetError && (
-                <p className="text-red-500 text-sm font-semibold mt-3 bg-red-50 border border-red-100 rounded-xl px-4 py-3">
-                  {resetError}
-                </p>
-              )}
-              <button
-                disabled={resetBusy}
-                className="w-full mt-5 min-h-[52px] bg-gradient-to-r from-brand to-brand2 text-white font-extrabold py-3.5 rounded-2xl shadow-[0_12px_28px_rgba(233,30,99,.35)] hover:scale-[1.02] active:scale-[.98] transition-transform disabled:opacity-60"
-              >
-                {resetBusy ? "Resetting..." : "🔑 Reset Password"}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode("login");
-                  setResetError("");
-                }}
-                className="w-full mt-2 text-sm font-bold text-brand hover:underline min-h-[44px]"
-              >
-                ← Back to sign in
-              </button>
-            </form>
-          </div>
-        </div>
-      );
-    }
     return (
       <div className="min-h-screen bg-[linear-gradient(135deg,#fff0f3,#ffe0e9_45%,#fff8e7)] flex items-center justify-center px-4 py-10">
         <div className="bg-white rounded-[2rem] shadow-[0_25px_60px_rgba(233,30,99,.18)] border border-brand/10 max-w-sm w-full p-8 text-center animate-pop">
@@ -721,11 +601,6 @@ export default function Admin() {
           <p className="text-muted text-sm mb-5">
             FR Creative Design — owner panel
           </p>
-          {resetDone && (
-            <p className="text-green-600 text-sm font-semibold mb-4 bg-green-50 border border-green-100 rounded-xl px-4 py-3">
-              {resetDone}
-            </p>
-          )}
           <form onSubmit={login}>
             <label className="lbl text-left" htmlFor="aEmail">
               Email
@@ -778,18 +653,6 @@ export default function Admin() {
               className="w-full mt-5 min-h-[52px] bg-gradient-to-r from-brand to-brand2 text-white font-extrabold py-3.5 rounded-2xl shadow-[0_12px_28px_rgba(233,30,99,.35)] hover:scale-[1.02] active:scale-[.98] transition-transform disabled:opacity-60"
             >
               {loginBusy ? "Signing in..." : "🔐 Sign In"}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setMode("reset");
-                setResetForm((f) => ({ ...f, email: email.trim() }));
-                setLoginError("");
-                setResetDone("");
-              }}
-              className="w-full mt-2 text-sm font-bold text-brand hover:underline min-h-[44px]"
-            >
-              Forgot password? 🔑
             </button>
           </form>
           <p className="text-xs text-muted mt-4">
@@ -912,6 +775,7 @@ export default function Admin() {
               <button
                 onClick={() => {
                   setEditing(BLANK);
+                  setUploadError("");
                   setShowForm(true);
                 }}
                 className="bg-gradient-to-r from-brand to-brand2 text-white font-extrabold px-6 min-h-[48px] rounded-2xl shadow-[0_12px_28px_rgba(233,30,99,.35)] hover:scale-[1.03] active:scale-[.98] transition-transform whitespace-nowrap"
@@ -979,6 +843,7 @@ export default function Admin() {
                         <button
                           onClick={() => {
                             setEditing({ ...p });
+                            setUploadError("");
                             setShowForm(true);
                           }}
                           className="min-h-[42px] bg-gradient-to-r from-brand to-brand2 text-white text-sm font-bold px-5 rounded-full hover:scale-105 active:scale-95 transition-transform inline-flex items-center"
@@ -1032,21 +897,6 @@ export default function Admin() {
                 className="grid sm:grid-cols-[1fr_1fr_auto] gap-3 items-end"
               >
                 <div>
-                  <label className="lbl" htmlFor="curPw">
-                    Current Password
-                  </label>
-                  <input
-                    id="curPw"
-                    type="password"
-                    className="field"
-                    value={pwForm.current}
-                    onChange={(e) =>
-                      setPwForm({ ...pwForm, current: e.target.value })
-                    }
-                    autoComplete="current-password"
-                  />
-                </div>
-                <div>
                   <label className="lbl" htmlFor="newPw">
                     New Password
                   </label>
@@ -1061,6 +911,21 @@ export default function Admin() {
                     autoComplete="new-password"
                   />
                 </div>
+                <div>
+                  <label className="lbl" htmlFor="confPw">
+                    Confirm Password
+                  </label>
+                  <input
+                    id="confPw"
+                    type="password"
+                    className="field"
+                    value={pwForm.confirm}
+                    onChange={(e) =>
+                      setPwForm({ ...pwForm, confirm: e.target.value })
+                    }
+                    autoComplete="new-password"
+                  />
+                </div>
                 <button
                   type="submit"
                   className="min-h-[48px] bg-gradient-to-r from-brand to-brand2 text-white font-bold px-5 rounded-2xl shadow-[0_10px_24px_rgba(233,30,99,.3)] hover:scale-[1.03] active:scale-[.98] transition-transform whitespace-nowrap"
@@ -1068,49 +933,6 @@ export default function Admin() {
                   Change
                 </button>
               </form>
-              <div className="border-t border-blush2/70 mt-6 pt-5">
-                <h4 className="font-serif text-base text-ink mb-1">
-                  🛟 Recovery Code
-                </h4>
-                <p className="text-sm text-muted mb-3 leading-relaxed">
-                  Password එක අමතක වුණොත් sign-in screen එකේ{" "}
-                  <b>“Forgot password?”</b> click කරලා මේ code එකෙන්ම අලුත්
-                  password එකක් දාන්න පුළුවන්. Code එක phone notes එකක save කරලා
-                  තියන්න. අලුත් code එකක් හැදුවොත් කලින් එක invalid වෙනවා.
-                </p>
-                {recoveryCode ? (
-                  <div className="flex flex-col sm:flex-row gap-3 sm:items-center">
-                    <code className="flex-1 text-center bg-blush/70 border-2 border-dashed border-brand/40 rounded-2xl px-4 py-3 text-lg sm:text-xl font-extrabold tracking-[.18em] text-brand select-all">
-                      {recoveryCode}
-                    </code>
-                    <button
-                      type="button"
-                      onClick={copyRecoveryCode}
-                      className="min-h-[48px] bg-white border-2 border-brand text-brand font-bold px-5 rounded-2xl hover:bg-blush transition-colors whitespace-nowrap"
-                    >
-                      📋 Copy
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={generateRecoveryCode}
-                    disabled={recoveryBusy}
-                    className="min-h-[48px] bg-white border-2 border-brand text-brand font-extrabold px-5 rounded-2xl hover:bg-blush transition-colors disabled:opacity-60"
-                  >
-                    🛟 Generate Recovery Code
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="text-center mt-8">
-              <button
-                onClick={resetData}
-                className="text-sm font-semibold text-muted underline hover:text-brand transition-colors"
-              >
-                ↺ Reset all data to sample products
-              </button>
             </div>
           </>
         )}
@@ -1204,7 +1026,7 @@ export default function Admin() {
                 <input
                   id="rvUrl"
                   className="field"
-                  placeholder="/uploads/... or https://..."
+                  placeholder="https://..."
                   value={reviewForm.image}
                   onChange={(e) =>
                     setReviewForm({ ...reviewForm, image: e.target.value })
@@ -1337,7 +1159,7 @@ export default function Admin() {
               </h3>
               <p className="text-sm text-muted mb-4 leading-relaxed">
                 අලුත් category එකක් හදන්න — shop එකේ chips, category tiles සහ
-                product form එකේ автоматически පෙන්නනවා. Products තියෙන category
+                product form එකේ automatically පෙන්නනවා. Products තියෙන category
                 එකක් delete කරන්න බැහැ.
               </p>
               <form
@@ -1615,51 +1437,65 @@ export default function Admin() {
         )}
       </main>
 
-      {/* add / edit form */}
+      {/* add / edit form (Sticky Header + Scrollable Body + Sticky Footer) */}
       {showForm && (
-        <div className="fixed inset-0 z-[200] bg-[#4a0a24]/70 backdrop-blur-[2px] p-0 sm:p-4 flex items-end sm:items-center justify-center overflow-y-auto no-scrollbar">
-          <div className="bg-white rounded-t-[1.8rem] sm:rounded-[1.8rem] max-w-xl w-full max-h-[100dvh] sm:max-h-[92vh] overflow-y-auto no-scrollbar shadow-2xl animate-pop my-0 sm:my-4">
-            <form onSubmit={save} className="p-5 sm:p-7">
-              <div className="flex items-start justify-between gap-3 sticky top-0 z-10 bg-white -mx-5 px-5 -mt-5 pt-5 pb-3 sm:-mx-7 sm:px-7 sm:-mt-7 sm:pt-7 border-b border-blush2/60">
-                <div>
-                  <h2 className="font-serif text-2xl text-ink">
-                    {editing.id ? "✏️ Edit Product" : "🎁 Add New Product"}
-                  </h2>
-                  <p className="text-muted text-sm mt-1">
-                    Save කරපු ගමන් shop එකේ පෙන්නනවා
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  aria-label="Close"
-                  className="w-10 h-10 rounded-full bg-blush text-ink flex items-center justify-center hover:rotate-90 transition-transform shrink-0"
-                >
-                  ✕
-                </button>
+        <div
+          className="fixed inset-0 z-[200] bg-[#4a0a24]/70 backdrop-blur-[2px] p-0 sm:p-4 flex items-end sm:items-center justify-center"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !uploading && !saving)
+              setShowForm(false);
+          }}
+        >
+          <form
+            onSubmit={save}
+            className="bg-white w-full sm:max-w-xl max-h-[94dvh] sm:max-h-[90vh] rounded-t-[1.8rem] sm:rounded-[1.8rem] shadow-2xl border border-brand/15 flex flex-col overflow-hidden animate-pop"
+          >
+            {/* Sticky Header */}
+            <div className="shrink-0 flex items-start justify-between gap-3 px-5 sm:px-7 pt-5 pb-3.5 bg-white border-b border-blush2/70">
+              <div className="min-w-0">
+                <h2 className="font-serif text-xl sm:text-2xl text-ink">
+                  {editing.id ? "✏️ Edit Product" : "🎁 Add New Product"}
+                </h2>
+                <p className="text-muted text-xs sm:text-sm mt-0.5">
+                  Save කරපු ගමන් shop එකේ පෙන්නනවා
+                </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                disabled={uploading || saving}
+                aria-label="Close"
+                className="w-10 h-10 rounded-full bg-blush text-ink flex items-center justify-center hover:rotate-90 transition-transform shrink-0 disabled:opacity-40"
+              >
+                ✕
+              </button>
+            </div>
 
-              <label className="lbl" htmlFor="pName">
-                Product Name *
-              </label>
-              <input
-                id="pName"
-                className="field"
-                placeholder="e.g. Rose Bouquet"
-                value={editing.name}
-                onChange={(e) =>
-                  setEditing({ ...editing, name: e.target.value })
-                }
-              />
+            {/* Scrollable Body */}
+            <div className="flex-1 overflow-y-auto no-scrollbar px-5 sm:px-7 py-4 space-y-4">
+              <div>
+                <label className="lbl !mt-0" htmlFor="pName">
+                  Product Name *
+                </label>
+                <input
+                  id="pName"
+                  className="field"
+                  placeholder="e.g. Rose Bouquet"
+                  value={editing.name}
+                  onChange={(e) =>
+                    setEditing({ ...editing, name: e.target.value })
+                  }
+                />
+              </div>
 
               <div className="grid sm:grid-cols-2 gap-4">
                 <div>
-                  <label className="lbl" htmlFor="pCat">
+                  <label className="lbl !mt-0" htmlFor="pCat">
                     Category
                   </label>
                   <select
                     id="pCat"
-                    className="field"
+                    className="field bg-white"
                     value={editing.category}
                     onChange={(e) =>
                       setEditing({ ...editing, category: e.target.value })
@@ -1673,7 +1509,7 @@ export default function Admin() {
                   </select>
                 </div>
                 <div>
-                  <label className="lbl" htmlFor="pPrice">
+                  <label className="lbl !mt-0" htmlFor="pPrice">
                     Price (Rs.) *
                   </label>
                   <input
@@ -1691,57 +1527,97 @@ export default function Admin() {
                 </div>
               </div>
 
-              <label className="lbl" htmlFor="pDesc">
-                Description
-              </label>
-              <textarea
-                id="pDesc"
-                rows="3"
-                className="field resize-none"
-                placeholder="Product ගැන පොඩි විස්තරයක්..."
-                value={editing.desc}
-                onChange={(e) =>
-                  setEditing({ ...editing, desc: e.target.value })
-                }
-              />
-
-              <label className="lbl" htmlFor="pImg">
-                Photo URL
-              </label>
-              <input
-                id="pImg"
-                className="field"
-                placeholder="/images/my-photo.jpg or https://..."
-                value={editing.image}
-                onChange={(e) =>
-                  setEditing({ ...editing, image: e.target.value })
-                }
-              />
-
-              <label className="lbl" htmlFor="pFile">
-                නැත්නම් Phone එකෙන් Photo Upload කරන්න 📸
-              </label>
-              <input
-                id="pFile"
-                type="file"
-                accept="image/*"
-                onChange={onImageFile}
-                className="field cursor-pointer file:mr-3 file:cursor-pointer file:rounded-full file:border-0 file:bg-brand file:px-4 file:py-1.5 file:text-sm file:font-bold file:text-white hover:file:bg-brand2"
-              />
-              {uploading && (
-                <p className="text-sm text-brand font-semibold mt-2">
-                  Uploading photo...
-                </p>
-              )}
-              {editing.image && (
-                <img
-                  src={editing.image}
-                  alt="Preview"
-                  className="w-full aspect-[4/3] object-contain bg-blush/50 rounded-2xl mt-3 border border-brand/10"
+              <div>
+                <label className="lbl !mt-0" htmlFor="pDesc">
+                  Description
+                </label>
+                <textarea
+                  id="pDesc"
+                  rows="3"
+                  className="field resize-none"
+                  placeholder="Product ගැන පොඩි විස්තරයක්..."
+                  value={editing.desc}
+                  onChange={(e) =>
+                    setEditing({ ...editing, desc: e.target.value })
+                  }
                 />
+              </div>
+
+              <div>
+                <label className="lbl !mt-0" htmlFor="pImg">
+                  Photo URL
+                </label>
+                <input
+                  id="pImg"
+                  className="field text-sm"
+                  placeholder="/images/my-photo.jpg or https://..."
+                  value={editing.image}
+                  onChange={(e) => {
+                    setUploadError("");
+                    setEditing({ ...editing, image: e.target.value });
+                  }}
+                />
+              </div>
+
+              {/* Clean Responsive File Uploader */}
+              <div>
+                <label className="lbl !mt-0">
+                  නැත්නම් Phone එකෙන් Photo Upload කරන්න 📸
+                </label>
+                <div className="mt-1.5 border-2 border-dashed border-blush2 hover:border-brand/50 bg-[#fff9fb] rounded-2xl p-3.5 transition-colors">
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label
+                      htmlFor="pFile"
+                      className="cursor-pointer inline-flex items-center gap-2 bg-gradient-to-r from-brand to-brand2 text-white text-sm font-bold px-4 py-2.5 rounded-full shadow-sm hover:opacity-95 active:scale-95 transition-all"
+                    >
+                      <span>{uploading ? "⏳" : "📤"}</span>
+                      <span>{uploading ? "Uploading..." : "Choose Photo"}</span>
+                      <input
+                        id="pFile"
+                        type="file"
+                        accept="image/*"
+                        onChange={onImageFile}
+                        disabled={uploading}
+                        className="hidden"
+                      />
+                    </label>
+                    <span className="text-xs text-muted font-medium truncate flex-1 min-w-[140px]">
+                      {uploading
+                        ? "Compressing & uploading..."
+                        : editing.image
+                          ? "✅ Photo ready"
+                          : "JPG, PNG, WEBP supported"}
+                    </span>
+                  </div>
+                  {uploadError && (
+                    <p className="mt-2.5 text-xs font-semibold text-red-600 bg-red-50 border border-red-100 rounded-xl px-3 py-2">
+                      ⚠️ {uploadError}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Clean Preview with Remove Button */}
+              {editing.image && (
+                <div className="relative bg-[#fff9fb] border border-blush2 rounded-2xl p-2 overflow-hidden">
+                  <div className="relative w-full aspect-[4/3] rounded-xl overflow-hidden bg-white">
+                    <img
+                      src={editing.image}
+                      alt="Preview"
+                      className="w-full h-full object-contain"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setEditing({ ...editing, image: "" })}
+                    className="absolute top-3.5 right-3.5 bg-white/95 hover:bg-red-50 text-red-500 text-xs font-bold px-2.5 py-1.5 rounded-full shadow border border-red-100 transition-colors"
+                  >
+                    🗑 Remove
+                  </button>
+                </div>
               )}
 
-              <div className="flex flex-wrap gap-5 mt-5">
+              <div className="flex flex-wrap gap-5 pt-1">
                 <label className="flex items-center gap-2.5 font-semibold text-sm text-ink cursor-pointer min-h-[44px]">
                   <input
                     type="checkbox"
@@ -1765,25 +1641,27 @@ export default function Admin() {
                   Show on shop
                 </label>
               </div>
+            </div>
 
-              <div className="flex gap-3 mt-7">
-                <button
-                  type="button"
-                  onClick={() => setShowForm(false)}
-                  className="flex-1 min-h-[52px] rounded-2xl border-2 border-blush2 bg-white font-bold text-ink hover:border-brand transition-colors"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={saving || uploading}
-                  className="flex-[2] min-h-[52px] rounded-2xl bg-wa text-white font-extrabold shadow-[0_12px_28px_rgba(37,211,102,.35)] hover:scale-[1.02] active:scale-[.98] transition-transform disabled:opacity-60"
-                >
-                  {saving ? "Saving..." : "💾 Save Product"}
-                </button>
-              </div>
-            </form>
-          </div>
+            {/* Sticky Footer */}
+            <div className="shrink-0 flex gap-3 px-5 sm:px-7 py-4 border-t border-blush2/70 bg-white pb-[max(1rem,env(safe-area-inset-bottom))]">
+              <button
+                type="button"
+                onClick={() => setShowForm(false)}
+                disabled={saving || uploading}
+                className="flex-1 min-h-[50px] rounded-2xl border-2 border-blush2 bg-white font-bold text-ink hover:border-brand transition-colors disabled:opacity-40"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={saving || uploading}
+                className="flex-[2] min-h-[50px] rounded-2xl bg-wa text-white font-extrabold shadow-[0_12px_28px_rgba(37,211,102,.35)] hover:scale-[1.02] active:scale-[.98] transition-transform disabled:opacity-60"
+              >
+                {saving ? "Saving..." : "💾 Save Product"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

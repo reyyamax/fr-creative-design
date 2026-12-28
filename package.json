@@ -11,6 +11,7 @@
     "preview": "vite preview --host 0.0.0.0 --port 4173"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.121.0",
     "better-sqlite3": "^12.11.1",
     "express": "^4.19.2",
     "react": "^18.3.1",

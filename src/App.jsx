@@ -2,10 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import WebGLHero from "./WebGLHero.jsx";
 import Admin from "./Admin.jsx";
 import BentoShowcase from "./BentoShowcase.jsx";
+import { supabase } from "./supabase.js";
 import {
   CATEGORIES,
   SEED_PRODUCTS,
-  WA_NUMBER,
   WA_DISPLAY,
   EMAIL,
   INSTAGRAM_HANDLE,
@@ -133,6 +133,10 @@ const imgFallback = (e) => {
   const bad = t.currentSrc || t.src || "";
   t.removeAttribute("srcset");
   t.removeAttribute("sizes");
+  if (bad.startsWith("data:")) {
+    t.src = "/images/hero.jpg";
+    return;
+  }
   const good = bad.replace(/-480\.jpg$/i, ".jpg").split("?")[0];
   if (good) t.src = good + "?fbk=1";
 };
@@ -389,7 +393,7 @@ function Shop() {
     SEED_PRODUCTS.filter((p) => p.active !== false),
   );
   const [categories, setCategories] = useState(() => CATEGORIES);
-  const [reviews, setReviews] = useState([]); // from db only
+  const [reviews, setReviews] = useState([]); // from Supabase only
   const [reviewSpot, setReviewSpot] = useState(0); // active customer feedback spotlight
   const [lightbox, setLightbox] = useState(null);
   const [detail, setDetail] = useState(null); // selected product for detail view
@@ -420,33 +424,44 @@ function Shop() {
   const blob2Ref = useRef(null);
   const parallaxRaf = useRef(0);
 
-  // load from api, fall back to seed data
+  // load live data directly from Supabase (so admin deletions reflect immediately)
   useEffect(() => {
-    fetch("/api/products")
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data))
+    supabase
+      .from("products")
+      .select("*")
+      .order("sort_order", { ascending: true })
+      .then(({ data, error }) => {
+        if (!error && Array.isArray(data)) {
           setProducts(data.filter((p) => p.active !== false));
-      }) // even if empty — admin deletions must stay deleted
-      .catch(() => {});
-    fetch("/api/categories")
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data) && data.length)
+        }
+      });
+
+    supabase
+      .from("categories")
+      .select("*")
+      .order("sort_order", { ascending: true })
+      .then(({ data, error }) => {
+        if (!error && Array.isArray(data) && data.length) {
           setCategories(
             data.map((c, i) => ({
               ...c,
+              onwardsPrice: c.onwards_price ?? null,
               grad: c.grad || GRADS[i % GRADS.length],
             })),
           );
-      })
-      .catch(() => {});
-    fetch("/api/reviews")
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data)) setReviews(data);
-      }) // even if empty
-      .catch(() => {});
+        }
+      });
+
+    supabase
+      .from("reviews")
+      .select("*")
+      .eq("active", true)
+      .order("sort_order", { ascending: true })
+      .then(({ data, error }) => {
+        if (!error && Array.isArray(data)) {
+          setReviews(data);
+        }
+      });
   }, []);
 
   // spotlight cycle
@@ -1778,28 +1793,26 @@ Please confirm my order. Thank you! ❤️`;
                   <button
                     type="button"
                     onClick={() => setLightbox(spotReview.image)}
-                    className="group relative block w-full h-[300px] sm:h-[380px] md:h-full md:min-h-[520px] bg-white overflow-hidden cursor-zoom-in"
+                    className="group relative block w-full h-[320px] sm:h-[400px] md:h-full md:min-h-[500px] bg-[#fff9fb] p-4 sm:p-6 overflow-hidden cursor-zoom-in border-b md:border-b-0 md:border-r border-blush2/60"
                     aria-label={`View full feedback from ${spotReview.name}`}
                   >
                     <img
                       src={spotReview.image}
-                      srcSet={srcSetFor(spotReview.image)}
-                      sizes="(max-width:767px) 92vw, 512px"
                       onError={imgFallback}
                       alt={`Feedback from ${spotReview.name}`}
                       loading="lazy"
                       decoding="async"
-                      className="absolute inset-0 w-full h-full object-contain transition-transform duration-700 group-hover:scale-[1.03]"
+                      className="w-full h-full object-contain rounded-2xl transition-transform duration-700 group-hover:scale-[1.03]"
                     />
-                    <span className="absolute top-4 left-4 bg-white/90 backdrop-blur text-brand text-[.68rem] font-extrabold px-3 py-1.5 rounded-full shadow">
+                    <span className="absolute top-4 left-4 bg-white/95 backdrop-blur text-brand text-[.68rem] font-extrabold px-3 py-1.5 rounded-full shadow border border-brand/10">
                       📸 Real Feedback
                     </span>
-                    <span className="absolute bottom-4 right-4 bg-black/50 backdrop-blur text-white text-[.65rem] font-extrabold px-2.5 py-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
-                      🔍 Tap to view
+                    <span className="absolute bottom-4 right-4 bg-black/60 backdrop-blur text-white text-[.65rem] font-extrabold px-3 py-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
+                      🔍 Tap to zoom
                     </span>
                   </button>
                 ) : (
-                  <div className="relative flex items-center justify-center h-[300px] sm:h-[380px] md:h-full md:min-h-[520px] bg-gradient-to-br from-blush via-[#ffeef4] to-[#fff3e0] overflow-hidden">
+                  <div className="relative flex items-center justify-center h-[300px] sm:h-[380px] md:h-full md:min-h-[500px] bg-gradient-to-br from-blush via-[#ffeef4] to-[#fff3e0] overflow-hidden">
                     <span
                       className="absolute -top-10 -left-3 font-serif text-[180px] leading-none text-white/60 select-none"
                       aria-hidden="true"
@@ -1823,7 +1836,7 @@ Please confirm my order. Thank you! ❤️`;
                     </span>
                   </div>
                 )}
-                <div className="relative p-6 sm:p-10 flex flex-col justify-center overflow-hidden bg-gradient-to-br from-white to-blush/40">
+                <div className="relative p-6 sm:p-10 flex flex-col justify-center overflow-hidden bg-gradient-to-br from-white to-blush/35">
                   <span
                     className="absolute -top-10 right-3 font-serif text-[150px] leading-none text-brand/10 select-none pointer-events-none"
                     aria-hidden="true"
@@ -1871,7 +1884,7 @@ Please confirm my order. Thank you! ❤️`;
                       </span>
                     </span>
                     <span className="ml-auto shrink-0 bg-blush text-brand text-[.68rem] font-extrabold px-3 py-1.5 rounded-full">
-                      ✓ Real Customer
+                      ✓ Verified
                     </span>
                   </div>
                 </div>
@@ -1889,7 +1902,7 @@ Please confirm my order. Thank you! ❤️`;
                   >
                     ←
                   </button>
-                  <div className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar px-1 py-1.5 max-w-[60vw] sm:max-w-none">
+                  <div className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar px-2 py-2 max-w-[65vw] sm:max-w-none">
                     {reviews.map((r, i) => (
                       <button
                         key={r.id || r.name || i}
@@ -1898,26 +1911,24 @@ Please confirm my order. Thank you! ❤️`;
                         aria-label={`Show feedback from ${r.name}`}
                         aria-current={i === activeReviewIdx ? true : undefined}
                         className={
-                          "shrink-0 w-14 h-14 sm:w-[72px] sm:h-[72px] rounded-2xl overflow-hidden border-2 bg-white transition-all duration-300 cursor-pointer " +
+                          "shrink-0 w-14 h-14 sm:w-[70px] sm:h-[70px] rounded-2xl overflow-hidden border-2 bg-white p-0.5 transition-all duration-300 cursor-pointer " +
                           (i === activeReviewIdx
-                            ? "border-brand shadow-[0_10px_24px_rgba(233,30,99,.35)] scale-110"
+                            ? "border-brand shadow-[0_10px_24px_rgba(233,30,99,.32)] scale-105"
                             : "border-blush2 opacity-60 hover:opacity-100 hover:border-brand2 hover:-translate-y-0.5")
                         }
                       >
                         {r.image ? (
                           <img
                             src={r.image}
-                            srcSet={srcSetFor(r.image)}
-                            sizes="72px"
                             onError={imgFallback}
                             alt=""
                             loading="lazy"
                             decoding="async"
-                            className="w-full h-full object-contain bg-white"
+                            className="w-full h-full object-cover rounded-xl bg-white"
                           />
                         ) : (
                           <span
-                            className="w-full h-full flex items-center justify-center text-white font-extrabold text-xl"
+                            className="w-full h-full rounded-xl flex items-center justify-center text-white font-extrabold text-xl"
                             style={{
                               background: AVATAR_GRADS[i % AVATAR_GRADS.length],
                             }}
@@ -1937,7 +1948,7 @@ Please confirm my order. Thank you! ❤️`;
                     →
                   </button>
                 </div>
-                <p className="text-center text-xs text-muted mt-4 font-medium">
+                <p className="text-center text-xs text-muted mt-3 font-medium">
                   {activeReviewIdx + 1} of {reviews.length} · tap the photo to
                   view it full size
                 </p>
@@ -1955,33 +1966,56 @@ Please confirm my order. Thank you! ❤️`;
           </h2>
           <div className="w-[70px] h-1 bg-gradient-to-r from-brand to-gold rounded-full mx-auto mt-4" />
         </div>
-        <div className="max-w-2xl mx-auto">
-          {FAQS.map(([q, a], i) => (
-            <div
-              key={q}
-              className={
-                "faq-item bg-white border border-brand/15 rounded-2xl mb-3.5 overflow-hidden shadow-sm reveal" +
-                (openFaq === i ? " open" : "")
-              }
-              style={{ transitionDelay: `${i * 0.05}s` }}
-            >
-              <button
-                type="button"
-                onClick={() => setOpenFaq(openFaq === i ? -1 : i)}
-                className="w-full bg-transparent text-ink text-base font-bold text-left px-6 py-5 flex justify-between items-center hover:text-brand transition-colors min-h-[56px]"
+        <div className="max-w-2xl mx-auto space-y-3.5">
+          {FAQS.map(([q, a], i) => {
+            const isOpen = openFaq === i;
+            return (
+              <div
+                key={q}
+                className={
+                  "bg-white border rounded-2xl overflow-hidden transition-all duration-300 shadow-sm " +
+                  (isOpen
+                    ? "border-brand/30 shadow-[0_12px_28px_rgba(233,30,99,.10)]"
+                    : "border-brand/15 hover:border-brand/25")
+                }
               >
-                {q}
-                <span className="faq-plus text-brand text-2xl leading-none shrink-0 ml-3">
-                  +
-                </span>
-              </button>
-              <div className="faq-a">
-                <p className="px-6 pb-6 text-muted leading-relaxed text-[.93rem]">
-                  {a}
-                </p>
+                <button
+                  type="button"
+                  aria-expanded={isOpen}
+                  onClick={() => setOpenFaq(isOpen ? -1 : i)}
+                  className={
+                    "w-full bg-transparent text-base font-bold text-left px-6 py-5 flex justify-between items-center gap-4 transition-colors duration-200 min-h-[56px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 " +
+                    (isOpen ? "text-brand" : "text-ink hover:text-brand")
+                  }
+                >
+                  <span>{q}</span>
+                  <span
+                    className={
+                      "text-brand text-2xl leading-none shrink-0 inline-flex items-center justify-center w-6 h-6 transition-transform duration-300 " +
+                      (isOpen ? "rotate-45" : "rotate-0")
+                    }
+                    aria-hidden="true"
+                  >
+                    +
+                  </span>
+                </button>
+
+                <div
+                  className="grid transition-[grid-template-rows,opacity] duration-300 ease-in-out"
+                  style={{
+                    gridTemplateRows: isOpen ? "1fr" : "0fr",
+                    opacity: isOpen ? 1 : 0,
+                  }}
+                >
+                  <div className="overflow-hidden">
+                    <p className="px-6 pb-6 pt-0 text-muted leading-relaxed text-[.95rem]">
+                      {a}
+                    </p>
+                  </div>
+                </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
         </div>
       </section>
 
@@ -2469,7 +2503,7 @@ Please confirm my order. Thank you! ❤️`;
             if (e.target === e.currentTarget) closeOrder();
           }}
         >
-          <div className="bg-white border border-brand/15 rounded-t-[1.8rem] sm:rounded-[1.8rem] max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl animate-pop [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="bg-white border border-brand/15 rounded-t-[1.8rem] sm:rounded-[1.8rem] max-w-lg w-full max-h-[94dvh] sm:max-h-[90vh] overflow-y-auto shadow-2xl animate-pop [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="relative shrink-0">
               <img
                 src={orderProduct.image || "/images/hero.jpg"}
@@ -2495,7 +2529,7 @@ Please confirm my order. Thank you! ❤️`;
                 Total {formatPrice(orderProduct.price * qty)}
               </span>
             </div>
-            <div className="p-6 sm:p-7 pt-5">
+            <div className="p-6 sm:p-7 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
               <h3 className="font-serif text-ink text-2xl">
                 🛍️ {orderProduct.name}
               </h3>

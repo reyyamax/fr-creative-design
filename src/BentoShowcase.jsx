@@ -1,9 +1,7 @@
 import { useEffect, useRef } from "react";
 import { formatPrice } from "./seed.js";
 
-/* Bento showcase — bouquet making video + best product tiles (3D tilt)
-   PERF FIX: video එක screen එකේ පේන්න තියෙද්දි විතරක් play වෙනවා,
-   off-screen / tab hidden වෙද්දි pause වෙනවා (browser crash fix). */
+// Keep these images fixed so editing products in admin won't change the showcase grid
 const TILES = [
   { cat: "mug", emoji: "☕", label: "Mug Print", img: "/images/mug.jpg" },
   {
@@ -56,71 +54,75 @@ const TILES = [
   },
 ];
 
-/* Responsive photos: built-in /images/ photo වලට mobile වලට ගැලපෙන -480.jpg variant එකත්
-   එකට දානවා (browser එක screen size එකට ගැලපෙන එක තෝරනවා — quality දෙකේම රැකෙනවා).
-   Upload කරපු photos (/uploads/) වලට srcset නැහැ — ඒවා already optimized. */
 const SRCSET_480 = "-480.jpg";
-const srcSetFor = (src = "") =>
-  typeof src === "string" &&
-  src.startsWith("/images/") &&
-  !src.includes("brand-logo") &&
-  /\.jpg$/i.test(src)
-    ? `${src.replace(/\.jpg$/i, SRCSET_480)} 480w, ${src} 800w`
-    : undefined;
-/* variant file එක නැත්නම් original photo එකට auto-fallback වෙනවා (break වෙන්නේ නැහැ) */
-const imgFallback = (e) => {
-  const t = e.currentTarget;
-  if (t.dataset.fbk === "1") {
-    // original photo also missing — show default instead of a blank card
-    if (!t.dataset.fbk2) {
-      t.dataset.fbk2 = "1";
-      t.src = "/images/hero.jpg";
+
+function getSrcSet(src = "") {
+  if (
+    typeof src === "string" &&
+    src.startsWith("/images/") &&
+    !src.includes("brand-logo") &&
+    /\.jpg$/i.test(src)
+  ) {
+    return `${src.replace(/\.jpg$/i, SRCSET_480)} 480w, ${src} 800w`;
+  }
+  return undefined;
+}
+
+function handleImgError(e) {
+  const img = e.currentTarget;
+  if (img.dataset.fbk === "1") {
+    if (!img.dataset.fbk2) {
+      img.dataset.fbk2 = "1";
+      img.src = "/images/hero.jpg";
     }
     return;
   }
-  t.dataset.fbk = "1";
-  const bad = t.currentSrc || t.src || "";
-  t.removeAttribute("srcset");
-  t.removeAttribute("sizes");
-  const good = bad.replace(/-480\.jpg$/i, ".jpg").split("?")[0];
-  if (good) t.src = good + "?fbk=1"; // original photo එක force-load කරනවා
-};
+  img.dataset.fbk = "1";
+  const failedSrc = img.currentSrc || img.src || "";
+  img.removeAttribute("srcset");
+  img.removeAttribute("sizes");
+  const original = failedSrc.replace(/-480\.jpg$/i, ".jpg").split("?")[0];
+  if (original) img.src = `${original}?fbk=1`;
+}
 
-// tile photo is fixed (t.img) so editing products never changes this grid
 function PhotoTile({
-  t,
-  p,
+  tile,
+  product,
   onwards = null,
   onPick,
   wide = false,
   className = "",
 }) {
+  const overlayClass = wide
+    ? "bg-gradient-to-r from-[#4a0a24]/80 via-[#4a0a24]/25 to-transparent"
+    : "bg-gradient-to-t from-[#4a0a24]/80 via-transparent to-transparent";
+
   return (
     <button
       type="button"
-      onClick={() => onPick((p && p.category) || t.cat, true)}
+      onClick={() => onPick(product?.category || tile.cat, true)}
       className={`tilt shine group relative overflow-hidden rounded-[1.7rem] border border-brand/10 shadow-[0_14px_35px_rgba(233,30,99,.13)] cursor-pointer text-left ${className}`}
-      aria-label={`Shop ${t.label}`}
+      aria-label={`Shop ${tile.label}`}
     >
       <img
-        src={t.img}
-        srcSet={srcSetFor(t.img)}
+        src={tile.img}
+        srcSet={getSrcSet(tile.img)}
         sizes={
           wide
             ? "(max-width:640px) 92vw, 720px"
             : "(max-width:640px) 46vw, 360px"
         }
-        onError={imgFallback}
-        alt={t.label}
+        onError={handleImgError}
+        alt={tile.label}
         loading="lazy"
         decoding="async"
         className="absolute inset-0 w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
       />
       <div
-        className={`absolute inset-0 flex flex-col justify-end p-4 sm:p-5 ${wide ? "bg-gradient-to-r from-[#4a0a24]/80 via-[#4a0a24]/25 to-transparent" : "bg-gradient-to-t from-[#4a0a24]/80 via-transparent to-transparent"}`}
+        className={`absolute inset-0 flex flex-col justify-end p-4 sm:p-5 ${overlayClass}`}
       >
         <b className="text-white font-serif text-base sm:text-xl leading-tight">
-          {t.emoji} {t.label}
+          {tile.emoji} {tile.label}
         </b>
         {onwards != null && (
           <span className="text-blush2 text-xs sm:text-sm font-bold">
@@ -139,43 +141,56 @@ export default function BentoShowcase({
 }) {
   const videoRef = useRef(null);
 
-  /* Video: පේන්න තියෙද්දි play, නැති වෙද්දි pause — නැත්නම් phone browser එක හිර වෙනවා */
+  // Pause the video when scrolled out of view or when the tab is inactive
   useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const play = () => {
-      v.play().catch(() => {});
-    };
-    const io = new IntersectionObserver(
+    const video = videoRef.current;
+    if (!video) return;
+
+    const tryPlay = () => video.play().catch(() => {});
+
+    const observer = new IntersectionObserver(
       ([entry]) => {
-        if (entry.isIntersecting && !document.hidden) play();
-        else v.pause();
+        if (entry.isIntersecting && !document.hidden) tryPlay();
+        else video.pause();
       },
       { threshold: 0.12 },
     );
-    io.observe(v);
+    observer.observe(video);
 
-    const onVis = () => {
-      if (document.hidden) v.pause();
-      else {
-        const r = v.getBoundingClientRect();
-        if (r.bottom > 0 && r.top < window.innerHeight) play();
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        video.pause();
+        return;
       }
+      const rect = video.getBoundingClientRect();
+      if (rect.bottom > 0 && rect.top < window.innerHeight) tryPlay();
     };
-    document.addEventListener("visibilitychange", onVis);
+
+    document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
-      io.disconnect();
-      document.removeEventListener("visibilitychange", onVis);
+      observer.disconnect();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
     };
   }, []);
 
-  const tileFor = (t) =>
-    products.find((p) => p.category === t.cat) ||
-    (t.cat === "photo-ring"
+  const findProduct = (tile) =>
+    products.find((p) => p.category === tile.cat) ||
+    (tile.cat === "photo-ring"
       ? products.find((p) => (p.category || "").includes("ring"))
       : null) ||
     null;
-  // Photo Ring tile එක පෙන්නන්නේ admin එකෙන් ඒ category එක හදලා තියෙනවා නම් විතරයි
+
+  const findCategory = (tile) =>
+    (categories || []).find((c) => c.id === tile.cat) ||
+    (tile.cat === "photo-ring"
+      ? (categories || []).find(
+          (c) =>
+            (c.id || "").includes("ring") ||
+            (c.name || "").toLowerCase().includes("ring"),
+        )
+      : null) ||
+    null;
+
   const showRing =
     !categories ||
     categories.some(
@@ -184,31 +199,23 @@ export default function BentoShowcase({
         (c.name || "").toLowerCase().includes("ring"),
     ) ||
     products.some((p) => (p.category || "").includes("ring"));
-  const catFor = (t) =>
-    (categories || []).find((c) => c.id === t.cat) ||
-    (t.cat === "photo-ring"
-      ? (categories || []).find(
-          (c) =>
-            (c.id || "").includes("ring") ||
-            (c.name || "").toLowerCase().includes("ring"),
-        )
-      : null) ||
-    null;
-  const tile = (i, props = {}) => {
-    const t = TILES[i];
-    const p = tileFor(t);
-    const cat = catFor(t);
+
+  const renderTile = (index, props = {}) => {
+    const tile = TILES[index];
+    const product = findProduct(tile);
+    const category = findCategory(tile);
     const onwards =
-      cat && cat.onwardsPrice != null
-        ? Number(cat.onwardsPrice)
-        : p
-          ? Number(p.price)
+      category && category.onwardsPrice != null
+        ? Number(category.onwardsPrice)
+        : product
+          ? Number(product.price)
           : null;
+
     return (
       <PhotoTile
-        key={t.cat}
-        t={t}
-        p={p}
+        key={tile.cat}
+        tile={tile}
+        product={product}
         onwards={onwards}
         onPick={onPick}
         {...props}
@@ -235,7 +242,6 @@ export default function BentoShowcase({
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5 max-w-6xl mx-auto">
-        {/* main video — bouquet-making.mp4 (only video). Screen eke nathi wita pause. */}
         <div className="tilt shine group relative overflow-hidden rounded-[1.7rem] border border-brand/10 shadow-[0_16px_40px_rgba(233,30,99,.15)] col-span-2 row-span-2 h-[320px] sm:h-[420px] lg:h-full lg:min-h-[440px]">
           <video
             ref={videoRef}
@@ -267,24 +273,23 @@ export default function BentoShowcase({
           </div>
         </div>
 
-        {tile(5, {
+        {renderTile(5, {
           wide: true,
           className: "col-span-2 h-[180px] sm:h-[200px] lg:h-[210px]",
         })}
-        {tile(0, { className: "h-[180px] sm:h-[200px] lg:h-[210px]" })}
-        {tile(1, { className: "h-[180px] sm:h-[200px] lg:h-[210px]" })}
-        {tile(4, {
+        {renderTile(0, { className: "h-[180px] sm:h-[200px] lg:h-[210px]" })}
+        {renderTile(1, { className: "h-[180px] sm:h-[200px] lg:h-[210px]" })}
+        {renderTile(4, {
           wide: true,
           className: "col-span-2 h-[190px] sm:h-[220px] lg:h-[230px]",
         })}
-        {tile(2, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
-        {tile(3, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
-        {tile(6, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
-        {tile(7, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
+        {renderTile(2, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
+        {renderTile(3, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
+        {renderTile(6, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
+        {renderTile(7, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
         {showRing &&
-          tile(8, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
+          renderTile(8, { className: "h-[170px] sm:h-[200px] lg:h-[230px]" })}
 
-        {/* see all gifts tile */}
         <a
           href="#shop"
           className={`group relative overflow-hidden rounded-[1.7rem] bg-gradient-to-br from-brand via-brand2 to-[#ff7aa5] shadow-[0_16px_40px_rgba(233,30,99,.3)] ${showRing ? "" : "col-span-2"} h-[170px] sm:h-[200px] lg:h-[230px] flex flex-col items-center justify-center text-center p-4`}
