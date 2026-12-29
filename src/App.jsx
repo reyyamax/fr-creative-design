@@ -1,11 +1,14 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import WebGLHero from "./WebGLHero.jsx";
-import Admin from "./Admin.jsx";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import BentoShowcase from "./BentoShowcase.jsx";
-import { supabase } from "./supabase.js";
+
+// heavy parts load on demand — the Three.js hero and the admin panel stay
+// out of the first bundle so the shop page paints fast, even on phones
+const WebGLHero = lazy(() => import("./WebGLHero.jsx"));
+const Admin = lazy(() => import("./Admin.jsx"));
 import {
   CATEGORIES,
   SEED_PRODUCTS,
+  WA_NUMBER,
   WA_DISPLAY,
   EMAIL,
   INSTAGRAM_HANDLE,
@@ -133,10 +136,6 @@ const imgFallback = (e) => {
   const bad = t.currentSrc || t.src || "";
   t.removeAttribute("srcset");
   t.removeAttribute("sizes");
-  if (bad.startsWith("data:")) {
-    t.src = "/images/hero.jpg";
-    return;
-  }
   const good = bad.replace(/-480\.jpg$/i, ".jpg").split("?")[0];
   if (good) t.src = good + "?fbk=1";
 };
@@ -148,7 +147,7 @@ const FAQS = [
   ],
   [
     "How long does delivery take?",
-    "Every gift is handmade to order, so please place your order at least 3 days before your delivery date. Island-wide delivery is available — time depends on your location.",
+    "Every gift is handmade to order, so please place your order at least 3 days before your delivery date. Delivery: Galle Rs. 400 · Out of Galle Rs. 500 — island-wide across Sri Lanka.",
   ],
   [
     "Can I customize my gift?",
@@ -200,7 +199,18 @@ export default function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
-  if (route.startsWith("#/admin")) return <Admin />;
+  if (route.startsWith("#/admin"))
+    return (
+      <Suspense
+        fallback={
+          <div className="min-h-screen flex items-center justify-center text-brand font-bold">
+            Loading admin… 💐
+          </div>
+        }
+      >
+        <Admin />
+      </Suspense>
+    );
   return <Shop />;
 }
 
@@ -387,13 +397,16 @@ function ProductDesc({ text }) {
 }
 
 const SHOP_PAGE_SIZE = 8; // shop grid — show 8 cards per page
+const DELIVERY_FEES = { galle: 400, out: 500 }; // delivery fee by area (Rs.)
+const deliveryFeeLabel = (area) =>
+  area === "galle" ? "Galle" : "Out of Galle";
 
 function Shop() {
   const [products, setProducts] = useState(() =>
     SEED_PRODUCTS.filter((p) => p.active !== false),
   );
   const [categories, setCategories] = useState(() => CATEGORIES);
-  const [reviews, setReviews] = useState([]); // from Supabase only
+  const [reviews, setReviews] = useState([]); // from db only
   const [reviewSpot, setReviewSpot] = useState(0); // active customer feedback spotlight
   const [lightbox, setLightbox] = useState(null);
   const [detail, setDetail] = useState(null); // selected product for detail view
@@ -413,6 +426,7 @@ function Shop() {
     addr: "",
     msg: "",
   });
+  const [deliveryArea, setDeliveryArea] = useState("galle"); // delivery fee area (galle | out)
   const [showErr, setShowErr] = useState(false);
   const [dateErr, setDateErr] = useState(false); // date too early flag
   const [openFaq, setOpenFaq] = useState(0);
@@ -424,44 +438,33 @@ function Shop() {
   const blob2Ref = useRef(null);
   const parallaxRaf = useRef(0);
 
-  // load live data directly from Supabase (so admin deletions reflect immediately)
+  // load from api, fall back to seed data
   useEffect(() => {
-    supabase
-      .from("products")
-      .select("*")
-      .order("sort_order", { ascending: true })
-      .then(({ data, error }) => {
-        if (!error && Array.isArray(data)) {
+    fetch("/api/products")
+      .then((r) => r.json())
+      .then((data) => {
+        if (Array.isArray(data))
           setProducts(data.filter((p) => p.active !== false));
-        }
-      });
-
-    supabase
-      .from("categories")
-      .select("*")
-      .order("sort_order", { ascending: true })
-      .then(({ data, error }) => {
-        if (!error && Array.isArray(data) && data.length) {
+      }) // even if empty — admin deletions must stay deleted
+      .catch(() => {});
+    fetch("/api/categories")
+      .then((r) => r.json())
+      .then((data) => {
+        if (Array.isArray(data) && data.length)
           setCategories(
             data.map((c, i) => ({
               ...c,
-              onwardsPrice: c.onwards_price ?? null,
               grad: c.grad || GRADS[i % GRADS.length],
             })),
           );
-        }
-      });
-
-    supabase
-      .from("reviews")
-      .select("*")
-      .eq("active", true)
-      .order("sort_order", { ascending: true })
-      .then(({ data, error }) => {
-        if (!error && Array.isArray(data)) {
-          setReviews(data);
-        }
-      });
+      })
+      .catch(() => {});
+    fetch("/api/reviews")
+      .then((r) => r.json())
+      .then((data) => {
+        if (Array.isArray(data)) setReviews(data);
+      }) // even if empty
+      .catch(() => {});
   }, []);
 
   // spotlight cycle
@@ -716,8 +719,14 @@ function Shop() {
     });
   };
 
+  const deliveryFee = DELIVERY_FEES[deliveryArea] ?? DELIVERY_FEES.galle;
+  const orderGrandTotal = orderProduct
+    ? orderProduct.price * qty + deliveryFee
+    : deliveryFee;
+
   /* order */
   function openOrder(p) {
+    setDeliveryArea("galle");
     setOrderProduct(p);
     setQty(1);
     setShowErr(false);
@@ -793,7 +802,8 @@ function Shop() {
 🎁 *Product:* ${clean(p.name)}
 💰 *Price:* ${formatPrice(p.price)} onwards
 🔢 *Quantity:* ${qty}
-🧾 *Estimated Total:* ${formatPrice(p.price * qty)} onwards
+🚚 *Delivery Area:* ${deliveryFeeLabel(deliveryArea)} — Rs. ${deliveryFee.toLocaleString()}
+🧾 *Estimated Total:* ${formatPrice(p.price * qty + deliveryFee)} onwards
 ━━━━━━━━━━━━━━━━━━━━━━
 
 📅 *Delivery Date:* ${form.date ? prettyDate(form.date) : "To be confirmed (minimum 3 days)"}
@@ -801,6 +811,7 @@ function Shop() {
 💌 *Custom Note:* ${clean(form.msg) || "-"}
 
 ━━━━━━━━━━━━━━━━━━━━━━
+💳 Please make the advance payment & send the transfer screenshot / deposit slip to confirm your order 🙏
 ⏰ Handmade to order — minimum 3 days needed.
 Please confirm my order. Thank you! ❤️`;
     window.open(waLink(msg), "_blank");
@@ -919,7 +930,9 @@ Please confirm my order. Thank you! ❤️`;
         onMouseMove={heroParallax}
         className="relative overflow-hidden pt-24 sm:pt-36 pb-20 sm:pb-24 px-[5%] bg-[linear-gradient(135deg,#fff0f3_0%,#ffe0e9_42%,#fff8e7_100%)]"
       >
-        <WebGLHero />
+        <Suspense fallback={null}>
+          <WebGLHero />
+        </Suspense>
         <div
           ref={blob1Ref}
           className="absolute w-[420px] h-[420px] rounded-full -top-28 -left-24 pointer-events-none"
@@ -1793,26 +1806,28 @@ Please confirm my order. Thank you! ❤️`;
                   <button
                     type="button"
                     onClick={() => setLightbox(spotReview.image)}
-                    className="group relative block w-full h-[320px] sm:h-[400px] md:h-full md:min-h-[500px] bg-[#fff9fb] p-4 sm:p-6 overflow-hidden cursor-zoom-in border-b md:border-b-0 md:border-r border-blush2/60"
+                    className="group relative block w-full h-[300px] sm:h-[380px] md:h-full md:min-h-[520px] bg-white overflow-hidden cursor-zoom-in"
                     aria-label={`View full feedback from ${spotReview.name}`}
                   >
                     <img
                       src={spotReview.image}
+                      srcSet={srcSetFor(spotReview.image)}
+                      sizes="(max-width:767px) 92vw, 512px"
                       onError={imgFallback}
                       alt={`Feedback from ${spotReview.name}`}
                       loading="lazy"
                       decoding="async"
-                      className="w-full h-full object-contain rounded-2xl transition-transform duration-700 group-hover:scale-[1.03]"
+                      className="absolute inset-0 w-full h-full object-contain transition-transform duration-700 group-hover:scale-[1.03]"
                     />
-                    <span className="absolute top-4 left-4 bg-white/95 backdrop-blur text-brand text-[.68rem] font-extrabold px-3 py-1.5 rounded-full shadow border border-brand/10">
+                    <span className="absolute top-4 left-4 bg-white/90 backdrop-blur text-brand text-[.68rem] font-extrabold px-3 py-1.5 rounded-full shadow">
                       📸 Real Feedback
                     </span>
-                    <span className="absolute bottom-4 right-4 bg-black/60 backdrop-blur text-white text-[.65rem] font-extrabold px-3 py-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
-                      🔍 Tap to zoom
+                    <span className="absolute bottom-4 right-4 bg-black/50 backdrop-blur text-white text-[.65rem] font-extrabold px-2.5 py-1.5 rounded-full opacity-0 group-hover:opacity-100 transition-opacity">
+                      🔍 Tap to view
                     </span>
                   </button>
                 ) : (
-                  <div className="relative flex items-center justify-center h-[300px] sm:h-[380px] md:h-full md:min-h-[500px] bg-gradient-to-br from-blush via-[#ffeef4] to-[#fff3e0] overflow-hidden">
+                  <div className="relative flex items-center justify-center h-[300px] sm:h-[380px] md:h-full md:min-h-[520px] bg-gradient-to-br from-blush via-[#ffeef4] to-[#fff3e0] overflow-hidden">
                     <span
                       className="absolute -top-10 -left-3 font-serif text-[180px] leading-none text-white/60 select-none"
                       aria-hidden="true"
@@ -1836,7 +1851,7 @@ Please confirm my order. Thank you! ❤️`;
                     </span>
                   </div>
                 )}
-                <div className="relative p-6 sm:p-10 flex flex-col justify-center overflow-hidden bg-gradient-to-br from-white to-blush/35">
+                <div className="relative p-6 sm:p-10 flex flex-col justify-center overflow-hidden bg-gradient-to-br from-white to-blush/40">
                   <span
                     className="absolute -top-10 right-3 font-serif text-[150px] leading-none text-brand/10 select-none pointer-events-none"
                     aria-hidden="true"
@@ -1884,7 +1899,7 @@ Please confirm my order. Thank you! ❤️`;
                       </span>
                     </span>
                     <span className="ml-auto shrink-0 bg-blush text-brand text-[.68rem] font-extrabold px-3 py-1.5 rounded-full">
-                      ✓ Verified
+                      ✓ Real Customer
                     </span>
                   </div>
                 </div>
@@ -1902,7 +1917,7 @@ Please confirm my order. Thank you! ❤️`;
                   >
                     ←
                   </button>
-                  <div className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar px-2 py-2 max-w-[65vw] sm:max-w-none">
+                  <div className="flex gap-2.5 sm:gap-3 overflow-x-auto no-scrollbar px-1 py-1.5 max-w-[60vw] sm:max-w-none">
                     {reviews.map((r, i) => (
                       <button
                         key={r.id || r.name || i}
@@ -1911,24 +1926,26 @@ Please confirm my order. Thank you! ❤️`;
                         aria-label={`Show feedback from ${r.name}`}
                         aria-current={i === activeReviewIdx ? true : undefined}
                         className={
-                          "shrink-0 w-14 h-14 sm:w-[70px] sm:h-[70px] rounded-2xl overflow-hidden border-2 bg-white p-0.5 transition-all duration-300 cursor-pointer " +
+                          "shrink-0 w-14 h-14 sm:w-[72px] sm:h-[72px] rounded-2xl overflow-hidden border-2 bg-white transition-all duration-300 cursor-pointer " +
                           (i === activeReviewIdx
-                            ? "border-brand shadow-[0_10px_24px_rgba(233,30,99,.32)] scale-105"
+                            ? "border-brand shadow-[0_10px_24px_rgba(233,30,99,.35)] scale-110"
                             : "border-blush2 opacity-60 hover:opacity-100 hover:border-brand2 hover:-translate-y-0.5")
                         }
                       >
                         {r.image ? (
                           <img
                             src={r.image}
+                            srcSet={srcSetFor(r.image)}
+                            sizes="72px"
                             onError={imgFallback}
                             alt=""
                             loading="lazy"
                             decoding="async"
-                            className="w-full h-full object-cover rounded-xl bg-white"
+                            className="w-full h-full object-contain bg-white"
                           />
                         ) : (
                           <span
-                            className="w-full h-full rounded-xl flex items-center justify-center text-white font-extrabold text-xl"
+                            className="w-full h-full flex items-center justify-center text-white font-extrabold text-xl"
                             style={{
                               background: AVATAR_GRADS[i % AVATAR_GRADS.length],
                             }}
@@ -1948,7 +1965,7 @@ Please confirm my order. Thank you! ❤️`;
                     →
                   </button>
                 </div>
-                <p className="text-center text-xs text-muted mt-3 font-medium">
+                <p className="text-center text-xs text-muted mt-4 font-medium">
                   {activeReviewIdx + 1} of {reviews.length} · tap the photo to
                   view it full size
                 </p>
@@ -1966,56 +1983,33 @@ Please confirm my order. Thank you! ❤️`;
           </h2>
           <div className="w-[70px] h-1 bg-gradient-to-r from-brand to-gold rounded-full mx-auto mt-4" />
         </div>
-        <div className="max-w-2xl mx-auto space-y-3.5">
-          {FAQS.map(([q, a], i) => {
-            const isOpen = openFaq === i;
-            return (
-              <div
-                key={q}
-                className={
-                  "bg-white border rounded-2xl overflow-hidden transition-all duration-300 shadow-sm " +
-                  (isOpen
-                    ? "border-brand/30 shadow-[0_12px_28px_rgba(233,30,99,.10)]"
-                    : "border-brand/15 hover:border-brand/25")
-                }
+        <div className="max-w-2xl mx-auto">
+          {FAQS.map(([q, a], i) => (
+            <div
+              key={q}
+              className={
+                "faq-item bg-white border border-brand/15 rounded-2xl mb-3.5 overflow-hidden shadow-sm reveal" +
+                (openFaq === i ? " open" : "")
+              }
+              style={{ transitionDelay: `${i * 0.05}s` }}
+            >
+              <button
+                type="button"
+                onClick={() => setOpenFaq(openFaq === i ? -1 : i)}
+                className="w-full bg-transparent text-ink text-base font-bold text-left px-6 py-5 flex justify-between items-center hover:text-brand transition-colors min-h-[56px]"
               >
-                <button
-                  type="button"
-                  aria-expanded={isOpen}
-                  onClick={() => setOpenFaq(isOpen ? -1 : i)}
-                  className={
-                    "w-full bg-transparent text-base font-bold text-left px-6 py-5 flex justify-between items-center gap-4 transition-colors duration-200 min-h-[56px] cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-brand/30 " +
-                    (isOpen ? "text-brand" : "text-ink hover:text-brand")
-                  }
-                >
-                  <span>{q}</span>
-                  <span
-                    className={
-                      "text-brand text-2xl leading-none shrink-0 inline-flex items-center justify-center w-6 h-6 transition-transform duration-300 " +
-                      (isOpen ? "rotate-45" : "rotate-0")
-                    }
-                    aria-hidden="true"
-                  >
-                    +
-                  </span>
-                </button>
-
-                <div
-                  className="grid transition-[grid-template-rows,opacity] duration-300 ease-in-out"
-                  style={{
-                    gridTemplateRows: isOpen ? "1fr" : "0fr",
-                    opacity: isOpen ? 1 : 0,
-                  }}
-                >
-                  <div className="overflow-hidden">
-                    <p className="px-6 pb-6 pt-0 text-muted leading-relaxed text-[.95rem]">
-                      {a}
-                    </p>
-                  </div>
-                </div>
+                {q}
+                <span className="faq-plus text-brand text-2xl leading-none shrink-0 ml-3">
+                  +
+                </span>
+              </button>
+              <div className="faq-a">
+                <p className="px-6 pb-6 text-muted leading-relaxed text-[.93rem]">
+                  {a}
+                </p>
               </div>
-            );
-          })}
+            </div>
+          ))}
         </div>
       </section>
 
@@ -2368,7 +2362,7 @@ Please confirm my order. Thank you! ❤️`;
                     [
                       "🚚",
                       "Island-wide delivery",
-                      "Handmade to order — please allow minimum 3 days",
+                      "Galle Rs. 400 · Out of Galle Rs. 500 — handmade to order, min. 3 days",
                     ],
                     [
                       "💌",
@@ -2503,7 +2497,7 @@ Please confirm my order. Thank you! ❤️`;
             if (e.target === e.currentTarget) closeOrder();
           }}
         >
-          <div className="bg-white border border-brand/15 rounded-t-[1.8rem] sm:rounded-[1.8rem] max-w-lg w-full max-h-[94dvh] sm:max-h-[90vh] overflow-y-auto shadow-2xl animate-pop [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <div className="bg-white border border-brand/15 rounded-t-[1.8rem] sm:rounded-[1.8rem] max-w-lg w-full max-h-[92vh] overflow-y-auto shadow-2xl animate-pop [-ms-overflow-style:none] [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             <div className="relative shrink-0">
               <img
                 src={orderProduct.image || "/images/hero.jpg"}
@@ -2526,10 +2520,10 @@ Please confirm my order. Thank you! ❤️`;
                 {formatPrice(orderProduct.price)} onwards
               </span>
               <span className="absolute bottom-3 right-3 bg-brand text-white font-extrabold text-sm px-4 py-1.5 rounded-full shadow">
-                Total {formatPrice(orderProduct.price * qty)}
+                Total {formatPrice(orderProduct.price * qty + deliveryFee)}
               </span>
             </div>
-            <div className="p-6 sm:p-7 pt-5 pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+            <div className="p-6 sm:p-7 pt-5">
               <h3 className="font-serif text-ink text-2xl">
                 🛍️ {orderProduct.name}
               </h3>
@@ -2654,6 +2648,118 @@ Please confirm my order. Thank you! ❤️`;
                 onChange={(e) => setForm({ ...form, msg: e.target.value })}
               />
 
+              {/* delivery area + fee */}
+              <label className="lbl">🚚 Delivery Area</label>
+              <div
+                className="grid grid-cols-2 gap-2.5"
+                role="radiogroup"
+                aria-label="Delivery area"
+              >
+                {[
+                  ["galle", "📍 In Galle", "Rs. 400"],
+                  ["out", "🛵 Out of Galle", "Rs. 500"],
+                ].map(([val, label, fee]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    role="radio"
+                    aria-checked={deliveryArea === val}
+                    onClick={() => setDeliveryArea(val)}
+                    className={
+                      "min-h-[52px] rounded-2xl border-2 px-3 py-2.5 font-bold text-sm transition-all cursor-pointer " +
+                      (deliveryArea === val
+                        ? "bg-gradient-to-r from-brand to-brand2 text-white border-transparent shadow-[0_10px_24px_rgba(233,30,99,.35)]"
+                        : "bg-white border-blush2 text-ink hover:border-brand2")
+                    }
+                  >
+                    {label}
+                    <span className="block text-xs font-extrabold mt-0.5 opacity-90">
+                      {fee} delivery
+                    </span>
+                  </button>
+                ))}
+              </div>
+              <div className="mt-3 bg-blush/60 border border-blush2 rounded-2xl px-4 py-3 text-sm space-y-1.5">
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted font-medium">
+                    🎁 Product ({qty} × {formatPrice(orderProduct.price)})
+                  </span>
+                  <b className="text-ink shrink-0">
+                    {formatPrice(orderProduct.price * qty)}
+                  </b>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-muted font-medium">
+                    🚚 Delivery — {deliveryFeeLabel(deliveryArea)}
+                  </span>
+                  <b className="text-ink shrink-0">
+                    Rs. {deliveryFee.toLocaleString()}
+                  </b>
+                </div>
+                <div className="flex justify-between gap-3 border-t border-blush2 pt-2">
+                  <span className="font-extrabold text-ink">
+                    🧾 Estimated Total
+                  </span>
+                  <b className="text-brand shrink-0">
+                    {formatPrice(orderGrandTotal)} onwards
+                  </b>
+                </div>
+              </div>
+
+              {/* how to pay — bank details + order confirmation posters */}
+              <div className="mt-6">
+                <h4 className="font-serif text-lg text-ink">💳 How to Pay</h4>
+                <p className="text-muted text-sm leading-relaxed mt-1">
+                  Order එක confirm කරන්න{" "}
+                  <b className="text-brand">advance payment</b> එකක් කරලා,
+                  transfer screenshot එක හෝ deposit slip එක WhatsApp එකෙන් එවන්න
+                  🙏
+                </p>
+                <div className="grid grid-cols-2 gap-3 mt-3 items-start">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightbox("/images/payment-bank-details.jpg")
+                    }
+                    aria-label="View bank details poster full size"
+                    className="block w-full rounded-2xl overflow-hidden border border-brand/15 shadow-[0_10px_28px_rgba(233,30,99,.12)] cursor-zoom-in bg-white"
+                  >
+                    <img
+                      src="/images/payment-bank-details.jpg"
+                      srcSet={srcSetFor("/images/payment-bank-details.jpg")}
+                      sizes="(max-width:640px) 44vw, 220px"
+                      onError={imgFallback}
+                      alt="How to pay — FR Creative Design bank details (BOC Bank, Galle Fort Branch). Please send the transfer screenshot or deposit slip."
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-auto block"
+                    />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLightbox("/images/order-confirmation.jpg")
+                    }
+                    aria-label="View order confirmation poster full size"
+                    className="block w-full rounded-2xl overflow-hidden border border-brand/15 shadow-[0_10px_28px_rgba(233,30,99,.12)] cursor-zoom-in bg-white"
+                  >
+                    <img
+                      src="/images/order-confirmation.jpg"
+                      srcSet={srcSetFor("/images/order-confirmation.jpg")}
+                      sizes="(max-width:640px) 44vw, 220px"
+                      onError={imgFallback}
+                      alt="Order confirmation is important — an advance payment confirms your order. Balance payable after delivery."
+                      loading="lazy"
+                      decoding="async"
+                      className="w-full h-auto block"
+                    />
+                  </button>
+                </div>
+                <p className="text-center text-xs text-muted mt-2 font-medium">
+                  🔍 Tap a poster to view it full size
+                </p>
+              </div>
+
               {showErr && (
                 <p className="mt-4 text-sm font-semibold text-red-500 bg-red-50 border border-red-100 rounded-xl px-4 py-3">
                   Please enter your name &amp; phone number 🙏
@@ -2673,8 +2779,8 @@ Please confirm my order. Thank you! ❤️`;
                 💬 Send Order via WhatsApp
               </button>
               <p className="text-center text-xs text-muted mt-3">
-                🔒 No payment needed now — we will confirm everything on
-                WhatsApp.
+                💳 Advance payment කරලා screenshot එක WhatsApp එකෙන් එවන්න —
+                order එක confirm වෙනවා 🙏
               </p>
             </div>
           </div>
