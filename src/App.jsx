@@ -7,7 +7,6 @@ const WebGLHero = lazy(() => import("./WebGLHero.jsx"));
 const Admin = lazy(() => import("./Admin.jsx"));
 import {
   CATEGORIES,
-  SEED_PRODUCTS,
   WA_NUMBER,
   WA_DISPLAY,
   EMAIL,
@@ -17,6 +16,7 @@ import {
   formatPrice,
   categoryById,
 } from "./seed.js";
+import { supabase } from "./supabase.js";
 
 const MARQUEE_ITEMS =
   "💐 Bouquets ✦ 🖼️ Photo Frames ✦ ☕ Mug Prints ✦ 📸 Photo Bouquets ✦ 🎁 Gift Hampers ✦ 📖 Magazine Books ✦ 🍫 Chocolate Bouquets ✦ 💎 Accessory Bouquets ✦ ";
@@ -402,9 +402,8 @@ const deliveryFeeLabel = (area) =>
   area === "galle" ? "Galle" : "Out of Galle";
 
 function Shop() {
-  const [products, setProducts] = useState(() =>
-    SEED_PRODUCTS.filter((p) => p.active !== false),
-  );
+  const [products, setProducts] = useState(() => []);
+  const [productsLoading, setProductsLoading] = useState(true); // until first Supabase load settles
   const [categories, setCategories] = useState(() => CATEGORIES);
   const [reviews, setReviews] = useState([]); // from db only
   const [reviewSpot, setReviewSpot] = useState(0); // active customer feedback spotlight
@@ -438,33 +437,42 @@ function Shop() {
   const blob2Ref = useRef(null);
   const parallaxRaf = useRef(0);
 
-  // load from api, fall back to seed data
+  // load shop data from Supabase — only what's in the database is shown
   useEffect(() => {
-    fetch("/api/products")
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data))
-          setProducts(data.filter((p) => p.active !== false));
-      }) // even if empty — admin deletions must stay deleted
-      .catch(() => {});
-    fetch("/api/categories")
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data) && data.length)
-          setCategories(
-            data.map((c, i) => ({
-              ...c,
-              grad: c.grad || GRADS[i % GRADS.length],
-            })),
-          );
-      })
-      .catch(() => {});
-    fetch("/api/reviews")
-      .then((r) => r.json())
-      .then((data) => {
-        if (Array.isArray(data)) setReviews(data);
-      }) // even if empty
-      .catch(() => {});
+    let cancelled = false;
+    (async () => {
+      const [pRes, cRes, rRes] = await Promise.all([
+        supabase
+          .from("products")
+          .select("*")
+          .order("sort_order", { ascending: true }),
+        supabase
+          .from("categories")
+          .select("*")
+          .order("sort_order", { ascending: true }),
+        supabase
+          .from("reviews")
+          .select("*")
+          .order("sort_order", { ascending: true }),
+      ]);
+      if (cancelled) return;
+      if (!pRes.error && Array.isArray(pRes.data))
+        setProducts(pRes.data.filter((p) => p.active !== false)); // even if empty — deletions stay deleted
+      if (!cRes.error && Array.isArray(cRes.data) && cRes.data.length)
+        setCategories(
+          cRes.data.map((c, i) => ({
+            ...c,
+            grad: c.grad || GRADS[i % GRADS.length],
+            onwardsPrice: c.onwards_price ?? null,
+          })),
+        );
+      if (!rRes.error && Array.isArray(rRes.data))
+        setReviews(rRes.data.filter((r) => r.active !== false));
+      setProductsLoading(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // spotlight cycle
@@ -1505,7 +1513,11 @@ Please confirm my order. Thank you! ❤️`;
           </div>
         )}
 
-        {visibleProducts.length === 0 ? (
+        {productsLoading ? (
+          <p className="text-center text-muted font-semibold py-16 px-6">
+            Loading handmade gifts… 🌸
+          </p>
+        ) : visibleProducts.length === 0 ? (
           <div className="text-center bg-[#fff9fb] border-2 border-dashed border-blush2 rounded-[2rem] py-16 px-6 max-w-2xl mx-auto">
             <div className="text-5xl mb-3">🔍</div>
             <b className="text-ink block mb-1">No gifts found</b>

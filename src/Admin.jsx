@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { CATEGORIES, SEED_PRODUCTS, formatPrice } from "./seed.js";
+import { CATEGORIES, formatPrice } from "./seed.js";
 import { supabase } from "./supabase.js";
 
 const BLANK = {
@@ -118,8 +118,8 @@ export default function Admin() {
       if (error) throw error;
       setProducts(Array.isArray(data) ? data : []);
     } catch {
-      setProducts((prev) => (prev.length ? prev : SEED_PRODUCTS));
-      showToast("⚠️ Supabase load වුණේ නැහැ — sample data පෙන්නනවා");
+      setProducts([]);
+      showToast("❌ Supabase load වුණේ නැහැ — connection එක check කරන්න");
     } finally {
       setLoading(false);
     }
@@ -265,7 +265,7 @@ export default function Admin() {
       const canvas = document.createElement("canvas");
       canvas.width = w;
       canvas.height = h;
-      canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+      canvas.getContext("2d").drawImage(img, 0, 0, width, height);
       return await new Promise((resolve) =>
         canvas.toBlob((blob) => resolve(blob || file), "image/jpeg", quality),
       );
