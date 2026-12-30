@@ -1,3 +1,13 @@
 node_modules
 dist
 .envdist/
+
+.env.local
+supabase-image-backup.json
+server.js
+data/
+uploads/
+.vscode/
+STEP-BY-STEP.md
+Rose_petals*
+
