@@ -444,15 +444,15 @@ function Shop() {
       const [pRes, cRes, rRes] = await Promise.all([
         supabase
           .from("products")
-          .select("*")
+          .select("id,name,category,price,desc,image,best,active,sort_order")
           .order("sort_order", { ascending: true }),
         supabase
           .from("categories")
-          .select("*")
+          .select("id,name,ico,image,onwards_price,sort_order")
           .order("sort_order", { ascending: true }),
         supabase
           .from("reviews")
-          .select("*")
+          .select("id,name,product,rating,text,image,active,sort_order")
           .order("sort_order", { ascending: true }),
       ]);
       if (cancelled) return;
